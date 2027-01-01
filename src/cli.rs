@@ -1,0 +1,61 @@
+use alloc_tilt::*;
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+
+pub fn run(args: &[String], demo: bool) -> Result<Value> {
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["sample"] => return Ok(json!(sample())),
+        ["calculate"] => {
+            let i: Input = serde_json::from_reader(std::io::stdin().lock())?;
+            return Ok(json!(i.calculate(today())?));
+        }
+        ["--help"] => {
+            return Ok(
+                json!({"commands":["[--demo] [--smoke-test]","sample","calculate < input","--demo init","show","template","validate < update","import < update","history","replay N"]}),
+            );
+        }
+        _ => {}
+    }
+    let store = Store::open(demo)?;
+    if args == ["init"] && demo {
+        return Ok(json!(store.save(0, sample())?));
+    }
+    let history = store.load()?;
+    if args == ["history"] {
+        return Ok(json!(history.iter().map(|e|json!({"revision":e.snapshot.revision,"as_of":e.snapshot.as_of,"total":e.snapshot.report.total})).collect::<Vec<_>>()));
+    }
+    let last = history.last().context("先に画面で設定を保存してください")?;
+    let s = &last.snapshot;
+    match args.as_slice() {
+        ["show"] => Ok(json!({"entry":last,"stale":s.input.calculate(today()).is_err()})),
+        ["template"] => Ok(json!(Update {
+            revision: s.revision,
+            data: s.input.data.clone()
+        })),
+        ["replay", n] => Ok(json!(
+            history
+                .iter()
+                .find(|e| n == &e.snapshot.revision.to_string())
+                .context("履歴がありません")?
+        )),
+        ["validate" | "import"] => {
+            let update: Update = serde_json::from_reader(std::io::stdin().lock())?;
+            ensure!(
+                update.revision == s.revision,
+                "古い版です。template を再取得してください"
+            );
+            let input = Input {
+                plan: s.input.plan.clone(),
+                data: update.data,
+            };
+            input.check_update(Some(last))?;
+            if args == ["validate"] {
+                Ok(json!(input.calculate(today())?))
+            } else {
+                Ok(json!(store.save(s.revision, input)?))
+            }
+        }
+        _ => bail!("コマンドを確認してください。--help で一覧を表示します"),
+    }
+}

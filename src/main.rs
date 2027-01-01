@@ -1,3 +1,4 @@
+mod cli;
 use gpui::{
     App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
@@ -19,7 +20,22 @@ impl Render for Welcome {
 }
 
 fn main() {
-    let smoke = std::env::args_os().any(|arg| arg == "--smoke-test");
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let demo = args.first().is_some_and(|a| a == "--demo");
+    if demo {
+        args.remove(0);
+    }
+    let smoke = args == ["--smoke-test"];
+    if !args.is_empty() && !smoke {
+        match cli::run(&args, demo) {
+            Ok(v) => println!("{v}"),
+            Err(e) => {
+                eprintln!("{}", serde_json::json!({"error":format!("{e:#}")}));
+                std::process::exit(1)
+            }
+        }
+        return;
+    }
     gpui_platform::application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
