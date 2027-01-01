@@ -3,7 +3,7 @@ use alloc_tilt::*;
 use anyhow::Result;
 use gpui::{App, Context, Div, SharedString, Window, div, prelude::*, px, relative, rgb};
 
-const FORMULA: &str = "逆数配分　基本配分 × (最高値 ÷ 現在値) の感応度乗を重みに、全体を100%にします。現金は倍率1。上限に達した資産を固定し、残りを比例配分します。";
+const FORMULA: &str = "逆数配分　基本配分 × (最高値 ÷ 現在値) の感応度乗を重みに、全体を100%にします。現金は倍率1。上限を超えた資産を上限に固定し、残りを比例配分します。";
 enum Page {
     Unavailable,
     Edit,
@@ -41,6 +41,18 @@ fn title(text: impl Into<SharedString>) -> Div {
 }
 fn muted(text: impl Into<SharedString>) -> Div {
     div().text_sm().text_color(rgb(0x526971)).child(text.into())
+}
+fn allocation_status(sum: u64, incomplete: bool) -> String {
+    let mut text = match sum.cmp(&FULL) {
+        std::cmp::Ordering::Less => format!("不足 {}%", percent(FULL - sum)),
+        std::cmp::Ordering::Greater => format!("超過 {}%", percent(sum - FULL)),
+        std::cmp::Ordering::Equal if incomplete => String::new(),
+        std::cmp::Ordering::Equal => "設定済み".into(),
+    };
+    if incomplete {
+        text.push_str(" 未確定あり")
+    }
+    text
 }
 fn money(n: u64) -> String {
     let mut out = String::new();
@@ -109,19 +121,17 @@ impl Dashboard {
         };
         Ok(())
     }
+    fn draft(&self, cx: &App) -> Result<(Input, Report)> {
+        let input = self.form.read(cx)?;
+        input.check_update(self.history.last())?;
+        let report = input.calculate(today())?;
+        Ok((input, report))
+    }
     fn allocation_panel(&self, cx: &App, report: Option<&Report>) -> Div {
         let allocations = self.form.allocations(cx);
         let sum: u64 = allocations.iter().filter_map(|(_, v)| *v).sum();
         let incomplete = allocations.iter().any(|(_, v)| v.is_none());
-        let status = if incomplete {
-            "入力待ち・要確認".to_string()
-        } else if sum < FULL {
-            format!("不足 {}%", percent(FULL - sum))
-        } else if sum > FULL {
-            format!("超過 {}%", percent(sum - FULL))
-        } else {
-            "設定済み".into()
-        };
+        let status = allocation_status(sum, incomplete);
         let mut bars = stack()
             .flex_shrink_1()
             .min_h_0()
@@ -263,14 +273,35 @@ impl Dashboard {
     }
     fn edit(&self, cx: &mut Context<Self>, preview: &Option<(Input, Report)>) -> Div {
         let legacy = self.form.strategy.legacy();
-        let account=card().child(title("1　現金と基本配分"))
-            .child(muted(if legacy{"旧方式・段階別　原資は「現金」または資産名です。"}else{FORMULA}))
-            .child(muted("基本配分を合計100%にします。日付は YYYY-MM-DD。上限は基本配分以上、空欄は制限なし。"))
-            .child(self.form.account.render(["現金残高（円）","残高・数量の確認日","保有状況の取得元","現金の基本配分（%）",if legacy{"上乗せの原資"}else{""},if legacy{""}else{"現金の上限（%・任意）"}]));
+        let account = card()
+            .child(title("1　現金と基本配分"))
+            .child(muted(if legacy {
+                "旧方式・段階別　原資は「現金」または資産名です。"
+            } else {
+                FORMULA
+            }))
+            .child(muted("基本配分を合計100%にします。日付は YYYY-MM-DD。"))
+            .child(muted(if legacy {
+                "上限と原資名は必須です。上限は基本配分以上にします。"
+            } else {
+                "上限は基本配分以上、空欄は制限なし。"
+            }))
+            .child(self.form.account.render([
+                "現金残高（円）",
+                "残高・数量の確認日",
+                "保有状況の取得元",
+                "現金の基本配分（%）",
+                if legacy { "上乗せの原資" } else { "" },
+                if legacy {
+                    ""
+                } else {
+                    "現金の上限（%・任意）"
+                },
+            ]));
         let mut view=stack().child(account).child(title("2　資産と指数"))
             .child(muted("現在値と最高値は同じ尺度の整数で入力します。現在値・基準価額は入力日に自動で日付が付きます。"));
         if legacy {
-            view=view.child(muted("旧方式の例　10=2, 20=5 は10%下落で2ポイント、20%下落で合計5ポイント追加。原資は空欄。"))
+            view=view.child(muted("旧方式の例　10=2, 20=5 は10%下落で2ポイント、20%下落で合計5ポイント追加。原資にする資産の段階別ルールは空欄にします。"))
                 .child(line().child(button("逆数配分に切り替えて試算",cx,|s,_|{s.form.strategy=Strategy::Inverse; Ok(())})))
                 .child(muted("切り替えると段階と原資を外し、設定済みの上限を使います。保存するまでは変更を破棄できます。"));
         }
@@ -583,13 +614,13 @@ fn detail(i: &Input, r: &Report, narrow: bool) -> Div {
             card()
                 .child(title(a.name.clone()))
                 .child(format!(
-                    "{}　基本 {}% × ({} ÷ {}) ^ {:.1}（倍率 {:.5}）",
+                    "{}　基本 {}% × ({} ÷ {}) ^ {:.1}（倍率 {}）",
                     a.index,
                     percent(a.base_bp),
                     m.ath,
                     m.price,
                     f64::from(a.sensitivity),
-                    a.sensitivity.multiplier(m.ath as f64 / m.price as f64)
+                    a.sensitivity.display_multiplier(m.ath, m.price)
                 ))
                 .child(crate::chart::plot(i, n, row))
         }
@@ -621,17 +652,19 @@ fn detail(i: &Input, r: &Report, narrow: bool) -> Div {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = window.viewport_size().width < px(1020.);
-        let preview = matches!(self.page, Page::Edit)
-            .then(|| self.form.read(cx))
-            .and_then(Result::ok)
-            .and_then(|input| {
-                input.check_update(self.history.last()).ok()?;
-                let report = input.calculate(today()).ok()?;
-                Some((input, report))
-            });
-        if preview.is_some() {
-            self.error.clear();
-        }
+        let preview = if matches!(self.page, Page::Edit) {
+            let result = self.draft(cx);
+            if !self.error.is_empty() {
+                self.error = result
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("{e:#}"))
+                    .unwrap_or_default();
+            }
+            result.ok()
+        } else {
+            None
+        };
         let mut nav = line().child(title(if self.demo {
             "Alloc Tilt　／　架空データ"
         } else {
@@ -675,9 +708,7 @@ impl Render for Dashboard {
             Page::Edit => {
                 nav = nav
                     .child(button("計算して確認", cx, |s, cx| {
-                        let input = s.form.read(cx)?;
-                        input.check_update(s.history.last())?;
-                        let report = input.calculate(today())?;
+                        let (input,report)=s.draft(cx)?;
                         s.page = Page::Preview(Box::new(input), report);
                         Ok(())
                     }))
@@ -873,6 +904,9 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
         cx.run_until_parked();
         assert!(cx.debug_bounds(total).is_some(), "{total}");
     }
+    click(cx, "現金の基本配分（%）");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("15");
     click(cx, "現金残高（円）");
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("x");
@@ -884,6 +918,13 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
     click(cx, "現金残高（円）");
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("240000");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.error.contains("合計を100%"), "{}", s.error)
+    });
+    click(cx, "現金の基本配分（%）");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("20");
     cx.run_until_parked();
     view.read_with(cx, |s, _| assert!(s.error.is_empty()));
     let previous = cx.debug_bounds("計算して確認").unwrap().center();
@@ -949,4 +990,11 @@ fn sensitivity_drag(cx: &mut gpui::TestAppContext) {
         assert_eq!(s.form.assets[1].sensitivity, Sensitivity::One);
         assert!(input.calculate(today()).unwrap().rows[1].target > 552525);
     });
+}
+
+#[test]
+fn partial_allocations_show_the_gap() {
+    assert_eq!(allocation_status(11000, true), "超過 10.00% 未確定あり");
+    assert_eq!(allocation_status(9200, true), "不足 8.00% 未確定あり");
+    assert!(!allocation_status(FULL, true).contains("設定済み"));
 }

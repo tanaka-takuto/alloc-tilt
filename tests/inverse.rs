@@ -200,3 +200,18 @@ fn strict_strategy_and_sensitivity() {
         assert!(serde_json::from_str::<Sensitivity>(v).is_err());
     }
 }
+
+#[test]
+fn exact_multiplier_labels() {
+    assert_eq!(
+        Sensitivity::Two.display_multiplier(MAX, 1),
+        format!("{}.00000", (MAX as u128).pow(2))
+    );
+    assert_eq!(
+        Sensitivity::One.display_multiplier(MAX, 7),
+        "1285714285714285.71429"
+    );
+    assert_eq!(Sensitivity::Half.display_multiplier(2, 1), "1.41421");
+    assert_eq!(Sensitivity::OneHalf.display_multiplier(2, 1), "2.82843");
+    assert_eq!(Sensitivity::Zero.display_multiplier(MAX, 1), "1.00000");
+}

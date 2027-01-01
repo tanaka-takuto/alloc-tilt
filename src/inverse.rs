@@ -207,3 +207,20 @@ impl Curve {
         None
     }
 }
+
+impl Sensitivity {
+    /// Round at half a unit in the fifth decimal place, even for a 32-digit multiplier.
+    pub fn display_multiplier(self, ath: u64, price: u64) -> String {
+        if price == 0 || price > ath || ath > MAX {
+            return "計算不可".into();
+        }
+        let power = self as u32;
+        let twice = (BigUint::from(ath).pow(power) * 200_000u64.pow(2)
+            / BigUint::from(price).pow(power))
+        .sqrt();
+        let units = u128::try_from(twice)
+            .expect("bounded by MAX squared times 200000")
+            .div_ceil(2);
+        format!("{}.{:05}", units / 100000, units % 100000)
+    }
+}
