@@ -60,8 +60,8 @@ Finder から使うには `script/app.sh` でローカル用の `target/Alloc Ti
 
 GUIで商品と評価額を保存してから、次の順に実行します。
 
-- `show` の `input.plan.products` で商品と所属を、`input.data.positions` で現在評価額と価格を確認します。`report` が null のときは `reason` を確認します。`balances` の各行は資産名、現在評価額、現在比率、基本配分の順です。比率は100で1%です。
-- `template` の `data` だけを更新します。現金は `cash`、保有確認日と取得元は `date` と `source` です。`positions` の各商品は `product` に商品名、`value` に現在評価額（円）を持ちます。価格を補う場合は次のように `quote` を追加します。現在値と最高値の単位を揃えます。商品名や版情報は変更しません。
+- `show` の `input.plan.products` で商品と所属を、`input.data.positions` で現在評価額と価格を確認します。`report` が null のときは `reason` を確認します。`balances` の各行は資産名、現在評価額、現在比率、基本配分の順です。比率は100で1%です。総額が0円なら現在比率は null です。
+- `template` の `data` だけを更新します。現金は `cash`、保有確認日と取得元は `date` と `source` です。`positions` の各商品は `product` に商品名、`value` に現在評価額（円）を持ちます。価格を補う場合は次のように `quote` を追加します。現在値と最高値の単位を揃えます。商品名や版情報は変更しません。過去の記録と同じ商品名では、価格の空欄を挟んでも記録済みの価格・最高値と照合します。
 
 ```json
 {

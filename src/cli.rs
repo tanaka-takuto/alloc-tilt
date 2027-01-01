@@ -2,6 +2,18 @@ use alloc_tilt::*;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
+fn balances(i: &Input) -> Value {
+    let total = i.total();
+    if total.is_none() {
+        return Value::Null;
+    }
+    json!(
+        i.balances()
+            .into_iter()
+            .map(|(a, v, bp, base)| (a, v, (total != Some(0)).then_some(bp), base))
+            .collect::<Vec<_>>()
+    )
+}
 fn evaluation(i: &Input) -> Result<Value> {
     anyhow::ensure!(
         i.plan.strategy == Strategy::Weighted,
@@ -10,7 +22,7 @@ fn evaluation(i: &Input) -> Result<Value> {
     Ok(match i.evaluate(today())? {
         Some(r) => json!(r),
         None => {
-            json!({"report":null,"total":i.total(),"balances":i.balances(),"reason":i.unavailable(today())})
+            json!({"report":null,"total":i.total(),"balances":balances(i),"reason":i.unavailable(today())})
         }
     })
 }
@@ -49,7 +61,7 @@ pub fn run(args: &[String]) -> Result<Value> {
         ["show"] => {
             let reason = s.input.unavailable(today());
             let report = s.report.as_ref().filter(|_| reason.is_none());
-            let mut result = json!({"revision":s.revision,"input":s.input.current(),"stale":s.report.is_some() && reason.is_some(),"allocation_only":s.input.data.missing(),"reason":reason,"total":s.input.total(),"balances":s.input.balances(),"report":report});
+            let mut result = json!({"revision":s.revision,"input":s.input.current(),"stale":s.report.is_some() && reason.is_some(),"allocation_only":s.input.data.missing(),"reason":reason,"total":s.input.total(),"balances":balances(&s.input),"report":report});
             if let Some(r) = report {
                 let mut buys = 0;
                 let mut sales = 0;
@@ -86,7 +98,7 @@ json!({"asset":row.asset,"value":row.value,"target":row.target,"action":action,"
                 plan: s.input.current().plan,
                 data: update.data,
             };
-            input.check_update(Some(last))?;
+            input.check_history(&history)?;
             if args == ["validate"] {
                 evaluation(&input)
             } else {
@@ -137,5 +149,23 @@ fn distinguish_input_from_corrupt_history() {
     assert!(public_error(&failure).starts_with("追記後"));
     assert!(
         public_error(&anyhow::Error::new(rustix::io::Errno::LOOP)).contains("シンボリックリンク")
+    );
+}
+
+#[test]
+fn zero_value_has_no_current_percentage() {
+    let mut i = crate::fixtures::weighted_sample();
+    i.data.cash = 0;
+    for p in &mut i.data.positions {
+        p.value = 0;
+    }
+    let summary = evaluation(&i).unwrap();
+    assert!(summary["report"].is_null());
+    assert!(
+        summary["balances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a[2].is_null())
     );
 }

@@ -71,6 +71,7 @@ impl RenderOnce for Hint {
 pub struct Fields<const N: usize> {
     inputs: [Entity<TextInput>; N],
     original_date: String,
+    pub price_owner: String,
     pub selected: Option<gpui::EntityId>,
     pub picking: bool,
     pub expanded: bool,
@@ -83,6 +84,7 @@ impl<const N: usize> Fields<N> {
         Self {
             inputs: values.map(|s| field(s, cx)),
             original_date: String::new(),
+            price_owner: String::new(),
             selected: None,
             picking: false,
             expanded: false,
@@ -152,6 +154,21 @@ impl<const N: usize> Fields<N> {
                         .child(f.clone())
                 }),
         )
+    }
+}
+impl Fields<7> {
+    pub fn renamed_quote(&self, cx: &App) -> bool {
+        !self.original_date.is_empty()
+            && self.price_owner != self.text(0, cx)
+            && self.inputs[2..]
+                .iter()
+                .any(|f| !f.read(cx).content.is_empty())
+    }
+    pub fn clear_quote(&mut self, cx: &mut App) {
+        for f in &mut self.inputs[2..] {
+            *f = field(String::new(), cx)
+        }
+        self.original_date.clear();
     }
 }
 pub struct Form {
@@ -254,6 +271,7 @@ impl Form {
                     ],
                     cx,
                 );
+                row.price_owner = p.name.clone();
                 row.original_date = q.map(|q| q.date.clone()).unwrap_or_default();
                 row.selected = form
                     .assets
@@ -347,6 +365,10 @@ impl Form {
         for (n, row) in self.products.iter().enumerate() {
             let number = n + 1;
             let [name, value, nav, source, ath, ath_date, ath_source] = row.read(cx);
+            ensure!(
+                !row.renamed_quote(cx),
+                "商品 {number} の名前が変わりました。価格を引き継ぐか選択してください"
+            );
             let date = row.price_date(2, cx);
             let asset = self
                 .asset_name(row.selected, cx)
@@ -438,6 +460,10 @@ fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
                 .date,
             today().to_string()
         );
+        form.products[0].inputs[0].update(cx, |f, _| f.content = "別の商品".into());
+        assert!(form.read(cx).is_err());
+        form.products[0].clear_quote(cx);
+        assert!(form.read(cx).unwrap().data.positions[0].quote.is_none());
         form.assets.remove(0);
         let replacement = Form::new(Some(&renamed), cx).assets.remove(0);
         form.assets.push(replacement);

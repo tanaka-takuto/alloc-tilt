@@ -195,7 +195,7 @@ impl Directory {
             history.last().map(|e| &e.checksum) == expected.map(|e| &e.checksum),
             "履歴が変更されました。再読み込みしてください"
         );
-        input.check_update(history.last())?;
+        input.check_history(&history)?;
         let date = today();
         let report = input.evaluate(date)?;
         let snapshot = Snapshot {
@@ -286,6 +286,10 @@ impl Directory {
 
 impl Input {
     pub fn check_update(&self, last: Option<&Entry>) -> Result<()> {
+        self.check_history(last.map_or(&[], std::slice::from_ref))
+    }
+    pub fn check_history(&self, history: &[Entry]) -> Result<()> {
+        let last = history.last();
         let Some(last) = last else { return Ok(()) };
         let old = &last.snapshot.input;
         if old.data.missing() {
@@ -300,36 +304,64 @@ impl Input {
             "保有日が前回より古くなっています"
         );
         if self.plan.strategy == Strategy::Weighted {
-            let prior_input = old.current();
-            for pos in &self.data.positions {
-                let Some(h) = &pos.quote else { continue };
-                if let Some(prev) = prior_input
-                    .data
-                    .positions
-                    .iter()
-                    .find(|p| name_key(&p.product) == name_key(&pos.product))
-                    .and_then(|p| p.quote.as_ref())
-                {
-                    ensure!(
-                        h.date >= prev.date,
-                        "現在値の日付が前回より古くなっています"
-                    );
-                    if let (Some(peak), Some(prior)) = (&h.peak, &prev.peak) {
+            // Missing quotes don't reset the observed price or historical high.
+            let quotes: std::collections::HashMap<_, _> = self
+                .data
+                .positions
+                .iter()
+                .filter_map(|p| {
+                    p.quote
+                        .as_ref()
+                        .map(|q| (name_key(&p.product), (&p.product, q)))
+                })
+                .collect();
+            let now = today().to_string();
+            let mut checked_peaks = HashSet::new();
+            for entry in history.iter().rev() {
+                let prior = &entry.snapshot.input;
+                let mut compare =
+                    |name: &str, date: &str, nav: u64, old_peak: Option<&Peak>| -> Result<()> {
+                        let Some(&(product, h)) = quotes.get(&name_key(name)) else {
+                            return Ok(());
+                        };
                         ensure!(
-                            if peak.nav == prior.nav {
-                                peak.date == prior.date
-                            } else {
-                                peak.nav > prior.nav
-                                    && (peak.date > prev.date
-                                        || peak.date == h.date
-                                            && h.date == prev.date
-                                            && h.date == today().to_string())
-                            },
-                            "商品の最高値・日付が前回と矛盾しています"
+                            h.date.as_str() >= date,
+                            "{product} の現在値の日付が過去の記録より古くなっています"
                         );
+                        if let Some(peak) = &h.peak {
+                            ensure!(
+                                peak.nav >= nav && (peak.nav != nav || peak.date.as_str() <= date),
+                                "{product} の最高値・日付が過去の現在値と矛盾しています"
+                            );
+                            if let Some(prior) = old_peak
+                                && checked_peaks.insert(product)
+                            {
+                                ensure!(
+                                    if peak.nav == prior.nav {
+                                        peak.date == prior.date
+                                    } else {
+                                        peak.nav > prior.nav
+                                            && (peak.date.as_str() > date
+                                                || peak.date == h.date
+                                                    && h.date == date
+                                                    && h.date == now)
+                                    },
+                                    "{product} の最高値・日付が過去の記録と矛盾しています"
+                                );
+                            }
+                        }
+                        Ok(())
+                    };
+                for p in &prior.data.positions {
+                    if let Some(q) = &p.quote {
+                        compare(&p.product, &q.date, q.nav, q.peak.as_ref())?
                     }
                 }
+                for h in &prior.data.holdings {
+                    compare(&h.product, &h.date, h.nav, None)?
+                }
             }
+            return Ok(());
         }
         let holdings: std::collections::HashMap<_, _> = old
             .data
@@ -537,4 +569,65 @@ fn allocation_then_prices_preserve_old_records() {
         .nav -= 1;
     assert!(store.save(Some(&second), reduced).is_err());
     assert_eq!(store.load().unwrap(), [first, second]);
+}
+
+#[test]
+fn missing_quotes_never_erase_price_constraints() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let first = store.save(None, weighted_sample()).unwrap();
+    let mut no_peak = weighted_sample();
+    no_peak.data.positions[0].quote.as_mut().unwrap().peak = None;
+    let second = store.save(Some(&first), no_peak).unwrap();
+    assert!(second.snapshot.report.is_none());
+    let mut missing = weighted_sample();
+    missing.data.positions[0].quote = None;
+    let third = store.save(Some(&second), missing).unwrap();
+    let mut lower = weighted_sample();
+    lower.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav = 11000;
+    let current = store.load().unwrap();
+    assert!(lower.check_history(&current).is_err());
+    assert!(store.save(Some(&third), lower).is_err());
+    let mut older = weighted_sample();
+    older.data.positions[0].quote.as_mut().unwrap().date =
+        (today() - time::Duration::days(1)).to_string();
+    assert!(store.save(Some(&third), older).is_err());
+    store.save(Some(&third), weighted_sample()).unwrap();
+    assert_eq!(store.load().unwrap().len(), 4);
+}
+
+#[test]
+fn first_peak_cannot_undercut_observed_nav() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let mut prior = weighted_sample();
+    let quote = prior.data.positions[0].quote.as_mut().unwrap();
+    quote.date = (today() - time::Duration::days(1)).to_string();
+    quote.nav = 17000;
+    quote.peak = None;
+    let first = store.save(None, prior).unwrap();
+    assert!(store.save(Some(&first), weighted_sample()).is_err());
+    let mut valid = weighted_sample();
+    valid.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav = 17000;
+    store.save(Some(&first), valid).unwrap();
 }

@@ -164,8 +164,11 @@ impl Dashboard {
             !self.state.conflict,
             "下書きの作成後に履歴が変わりました。最新の記録から入力し直してください"
         );
+        if matches!(self.page, Page::Edit) && self.form.account.text(0, cx).is_empty() {
+            anyhow::bail!("配分だけ保存するか、保有資産で現金残高を入力してください")
+        }
         let input = self.form.read(cx)?;
-        input.check_update(self.history.last())?;
+        input.check_history(&self.history)?;
         let report = input.evaluate(today())?;
         Ok((input, report))
     }
@@ -368,7 +371,6 @@ impl Dashboard {
                 card()
                     .child(
                         line()
-                            .justify_between()
                             .child(muted(format!("資産 {}", n + 1)))
                             .child(button(
                                 format!("資産 {} を外す…", n + 1),
@@ -537,6 +539,25 @@ impl Dashboard {
                         .border_color(rgb(0xe4ebec))
                         .pt_2()
                         .child(f.render(["商品名", "現在評価額（円）", "", "", "", "", ""]))
+                        .when(f.renamed_quote(cx), |d| {
+                            d.child(
+                                line()
+                                    .child(format!("「{}」の価格を引き継ぎますか？", f.price_owner))
+                                    .child(button(
+                                        "同じ商品として引き継ぐ",
+                                        cx,
+                                        move |s, cx| {
+                                            let p = &mut s.form.products[n];
+                                            p.price_owner = p.text(0, cx);
+                                            Ok(())
+                                        },
+                                    ))
+                                    .child(button("価格欄を空にする", cx, move |s, cx| {
+                                        s.form.products[n].clear_quote(cx);
+                                        Ok(())
+                                    })),
+                            )
+                        })
                         .child(tools)
                         .when(f.expanded, |d| {
                             d.child(f.render([
@@ -726,12 +747,27 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                 crate::chart::cap_text(a.cap_bp, row)
             )));
         if a.name != CASH {
-            block = block.child(format!(
-                "下落率 {}%　感応度 {:.1}　→ 目標 {}%",
-                percent(row.drop_bp),
-                f64::from(a.sensitivity),
-                percent(row.target_bp)
-            ));
+            block = if i.plan.strategy.legacy() {
+                let step = row
+                    .matched
+                    .as_ref()
+                    .map(|s| format!("{}%で＋{} pt", percent(s.drop_bp), percent(s.add_bp)))
+                    .unwrap_or_else(|| "該当なし".into());
+                block.child(format!(
+                    "下落率 {}%　段階 {}　配分 {}% → {}%",
+                    percent(row.drop_bp),
+                    step,
+                    percent(row.base_bp),
+                    percent(row.target_bp)
+                ))
+            } else {
+                block.child(format!(
+                    "下落率 {}%　感応度 {:.1}　→ 目標 {}%",
+                    percent(row.drop_bp),
+                    f64::from(a.sensitivity),
+                    percent(row.target_bp)
+                ))
+            };
             if let Some(change) = previous.and_then(|old| i.change(old, &a.name)) {
                 block = block.child(muted(format!(
                     "下落率の前回差　価格 {:+.3} pt　評価額構成 {:+.3} pt",
