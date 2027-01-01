@@ -1,0 +1,22 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check tracked paths
+        run: script/check-paths.sh HEAD
+      - name: Set up Rust and Git hooks
+        run: script/setup.sh
+      - name: Check formatting, lint, test and build
+        run: script/check.sh

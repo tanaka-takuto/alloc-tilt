@@ -1,0 +1,16 @@
+name: 改善提案
+description: 解決したい課題と完了条件を共有する
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 誰が、どんな場面で困っていますか？
+      description: 実際の資産情報や個人情報は記載しないでください。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 何ができれば解決したと判断できますか？
+    validations:
+      required: true

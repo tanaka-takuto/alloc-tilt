@@ -1,0 +1,7 @@
+/target/
+.DS_Store
+.env
+.env.*
+/private/
+/data/
+*.[jJ][sS][oO][nN]*

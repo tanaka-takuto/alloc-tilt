@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+. ./script/snapshot.sh
+git diff --cached --check
+tree=$(git write-tree)
+script/check-paths.sh "$tree"
+check_rust() {
+    cargo fmt --all -- --check
+    cargo clippy --locked --all-targets -- -D warnings
+}
+in_snapshot "$tree" check_rust

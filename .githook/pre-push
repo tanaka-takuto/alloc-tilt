@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+. ./script/snapshot.sh
+while read -r local_ref oid remote_ref old; do
+    [ "$local_ref" = "(delete)" ] && continue
+    tip=$(git rev-parse --verify "$oid^{commit}")
+    # 途中で削除されたJSONも検出する。新規refでは全履歴を確認する。
+    if git cat-file -e "$old^{commit}" 2>/dev/null; then
+        commits=$(git rev-list "$old..$tip")
+    else
+        commits=$(git rev-list "$tip")
+    fi
+    for commit in $commits; do
+        script/check-paths.sh "$commit"
+    done
+    echo "Testing $remote_ref ($tip)"
+    in_snapshot "$tip" cargo test --locked
+done

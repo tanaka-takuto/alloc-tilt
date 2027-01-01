@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+message=$(git stripspace --strip-comments < "$1")
+subject=${message%%'
+'*}
+pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\(#[1-9][0-9]*\))?!?: [^[:space:]]'
+if ! printf '%s\n' "$subject" | LC_ALL=C grep -Eq "$pattern"; then
+    echo '件名の例  chore: 開発環境を整える  または  fix(#123): 表示を修正する' >&2
+    exit 1
+fi

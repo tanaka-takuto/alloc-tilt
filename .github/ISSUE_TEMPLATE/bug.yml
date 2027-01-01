@@ -1,0 +1,19 @@
+name: 不具合
+description: 再現手順と実際の動作を報告する
+body:
+  - type: markdown
+    attributes:
+      value: 資産情報や個人情報を含むファイル、ログ、画像は添付しないでください。再現には架空のデータを使ってください。
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順と実行環境
+      description: macOS、CPU、Rust のバージョンと操作手順を記入してください。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 期待した動作と実際の動作
+    validations:
+      required: true
