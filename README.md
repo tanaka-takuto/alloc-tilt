@@ -53,7 +53,7 @@ cargo build --locked
 通常利用では GUI で戦略を保存してから、通常の HOME で `--demo` を外し、次の順に実行します。
 
 - `show` で `entry.snapshot.input.plan` の指数・尺度・商品・基準口数を確認します。`stale` が真ならデータ更新が必要です。
-- `template` の出力のうち `data` だけを更新します。現金と保有数量は共通の `date` と `source`、`holdings` の基準価額は各 `nav` と `date`・`source`、`markets` の指数は各 `price` と `date`・`source`、最高値は `ath`・`ath_date`・`ath_source` に記載します。商品名と資産名で照合します。
+- `template` の出力のうち `data` だけを更新します。現金と保有数量は共通の `date` と `source`、`holdings` の基準価額は各 `nav` と `date`・`source`、`markets` の指数は各 `price` と `date`・`source`、最高値は `ath`・`ath_date`・`ath_source` に記載します。商品名と資産名はテンプレートの表記を保ってください。商品や指数の各レコードは項目名付きの JSON オブジェクトで渡します。値だけを並べた配列は受け付けません。
 - `validate` に標準入力で渡して試算し、確認した同じ JSON を `import` に渡して追記します。競合時は再取得して変更点を確認します。自動再送はしません。出力切断時に標準エラーの `saved` が真なら保存は完了しています。結果が不明な場合も、再実行前に `history` と `show` を確認してください。成功時は標準出力に JSON、失敗時は標準エラーに JSON を返して非ゼロで終了します。
 - `show` の `entry.snapshot.report.rows` から資産ごとの `trade`（円、正なら買い、負なら売り、0なら不要、現金は増減）と `matched`、配分上限、原資不足の有無を説明します。`history` は一覧、`replay N` は再計算で照合した記録です。`calculate` は `sample` と同じ構造の入力を保存せず計算します。
 

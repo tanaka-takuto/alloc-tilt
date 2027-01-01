@@ -14,7 +14,7 @@ fn bp(s: &str) -> Result<u64> {
     );
     let v = whole
         .parse::<u64>()
-        .context("配分・下落率に数値を入力してください")?
+        .map_err(|_| anyhow::anyhow!("配分・下落率に数値を入力してください"))?
         * 100
         + format!("{fraction:0<2}").parse::<u64>()?;
     ensure!(v <= FULL, "配分・下落率は100以下です");
@@ -198,7 +198,9 @@ impl Form {
     pub fn read(&self, cx: &App) -> Result<Input> {
         let [cash, date, source, base, funding] = self.account.read(cx);
         let mut data = Data {
-            cash: cash.parse().context("現金は0以上の整数です")?,
+            cash: cash
+                .parse()
+                .map_err(|_| anyhow::anyhow!("現金は0以上の整数です"))?,
             date,
             source,
             markets: vec![],
@@ -234,12 +236,12 @@ impl Form {
                 asset: name.clone(),
                 price: price
                     .parse()
-                    .with_context(|| format!("資産 {number} の現在値は整数です"))?,
+                    .map_err(|_| anyhow::anyhow!("資産 {number} の現在値は整数です"))?,
                 date,
                 source,
                 ath: ath
                     .parse()
-                    .with_context(|| format!("資産 {number} の最高値は整数です"))?,
+                    .map_err(|_| anyhow::anyhow!("資産 {number} の最高値は整数です"))?,
                 ath_date,
                 ath_source,
             });
@@ -258,10 +260,10 @@ impl Form {
                 product: name.clone(),
                 quantity: quantity
                     .parse()
-                    .with_context(|| format!("商品 {number} の保有数量は整数です"))?,
+                    .map_err(|_| anyhow::anyhow!("商品 {number} の保有数量は整数です"))?,
                 nav: nav
                     .parse()
-                    .with_context(|| format!("商品 {number} の基準価額は整数です"))?,
+                    .map_err(|_| anyhow::anyhow!("商品 {number} の基準価額は整数です"))?,
                 date,
                 source,
             });
@@ -270,7 +272,7 @@ impl Form {
                 asset,
                 unit: unit
                     .parse()
-                    .with_context(|| format!("商品 {number} の基準口数は整数です"))?,
+                    .map_err(|_| anyhow::anyhow!("商品 {number} の基準口数は整数です"))?,
             });
         }
         Ok(Input { plan, data })

@@ -40,6 +40,59 @@ fn workflow() {
     run("--demo init", &none, false);
     assert_eq!(run("history", &none, true), json!([]));
     let mut update = run("--demo template", &none, true);
+    let data = &update["data"];
+    let holding = &data["holdings"][0];
+    let market = &data["markets"][0];
+    for (path, array) in [
+        ("", json!([true, update["checksum"], 1, data])),
+        (
+            "/data",
+            json!([
+                data["date"],
+                data["source"],
+                data["cash"],
+                data["markets"],
+                data["holdings"]
+            ]),
+        ),
+        (
+            "/data/holdings/0",
+            json!([
+                holding["product"],
+                holding["nav"],
+                holding["quantity"],
+                holding["date"],
+                holding["source"]
+            ]),
+        ),
+        (
+            "/data/markets/0",
+            json!([
+                market["asset"],
+                market["price"],
+                market["date"],
+                market["source"],
+                market["ath"],
+                market["ath_date"],
+                market["ath_source"]
+            ]),
+        ),
+    ] {
+        let mut positional = update.clone();
+        *positional.pointer_mut(path).unwrap() = array;
+        run("--demo validate", &positional, false);
+        run("--demo import", &positional, false);
+    }
+    assert_eq!(run("--demo template", &none, true), update);
+    let mut invalid = update.clone();
+    invalid["data"]["date"] = json!("2027-02-29");
+    let error = run("--demo validate", &invalid, false);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("YYYY-MM-DD で入力してください")
+    );
     update["plan"] = sample["plan"].clone();
     run("--demo import", &update, false);
     update.as_object_mut().unwrap().remove("plan");

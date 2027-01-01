@@ -3,11 +3,40 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use time::{Date, OffsetDateTime, macros::format_description};
 
+// Serde also accepts positional arrays for structs. Require keys even for
+// nested records so quantity and NAV cannot silently change places.
+fn named_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<T, D::Error> {
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            map: A,
+        ) -> std::result::Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Object(std::marker::PhantomData))
+}
+
 macro_rules! record {
     ($name:ident {$($field:ident:$ty:ty),* $(,)?}) => {
-        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-        #[serde(deny_unknown_fields)]
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
         pub struct $name {$(pub $field:$ty),*}
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d:D) -> std::result::Result<Self,D::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fields {$($field:$ty),*}
+                let Fields {$($field),*} = named_record(d)?;
+                Ok(Self {$($field),*})
+            }
+        }
     };
 }
 record!(Plan { funding:String, assets:Vec<Asset>, products:Vec<Product> });
@@ -57,7 +86,7 @@ fn parse(s: &str) -> Result<Date> {
         "日付は西暦1年以降の YYYY-MM-DD で入力してください"
     );
     Date::parse(s, format_description!("[year]-[month]-[day]"))
-        .context("日付は YYYY-MM-DD で入力してください")
+        .map_err(|_| anyhow::anyhow!("日付は実在する日を YYYY-MM-DD で入力してください"))
 }
 fn name_key(s: &str) -> String {
     icu_normalizer::ComposingNormalizer::new_nfkc()

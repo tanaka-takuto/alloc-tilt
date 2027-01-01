@@ -89,7 +89,6 @@ impl Dashboard {
             error: String::new(),
         };
         if let Err(e) = this.reload(cx) {
-            this.page = Page::Unavailable;
             this.error = format!("{e:#}")
         }
         this
@@ -98,8 +97,9 @@ impl Dashboard {
         self.switch(self.demo, cx)
     }
     fn switch(&mut self, demo: bool, cx: &mut App) -> Result<()> {
-        self.history = Store::open(demo)?.load()?;
         self.demo = demo;
+        self.page = Page::Unavailable;
+        self.history = Store::open(demo)?.load()?;
         self.form = Form::new(self.history.last().map(|e| &e.snapshot.input), cx);
         self.page = if self.history.is_empty() {
             Page::Start
@@ -174,7 +174,7 @@ impl Dashboard {
         })))
     }
 }
-fn detail(i: &Input, r: &Report) -> Div {
+fn detail(i: &Input, r: &Report, narrow: bool) -> Div {
     let mut body = stack();
     if i.calculate(today()).is_err() {
         body = body.child(
@@ -207,11 +207,8 @@ fn detail(i: &Input, r: &Report) -> Div {
                 }
             )),
     );
-    let widths = if r.total >= 100_000_000_000 {
-        [162., 210., 86., 86., 86., 210., 274.]
-    } else {
-        [162., 145., 86., 86., 86., 145., 194.]
-    };
+    let stacked = narrow || r.total >= 100_000_000_000;
+    let widths = [162., 145., 86., 86., 86., 145., 194.];
     let cells = |values: [String; 7], head: bool| {
         line()
             .min_w(px(widths.iter().sum::<f32>() + 24.))
@@ -236,19 +233,21 @@ fn detail(i: &Input, r: &Report) -> Div {
                     }),
             )
     };
-    let mut table = card().child(cells(
-        [
-            "資産",
-            "保有額",
-            "現在",
-            "基本",
-            "動的",
-            "目標額",
-            "差額の目安",
-        ]
-        .map(String::from),
-        true,
-    ));
+    let mut table = card().when(!stacked, |t| {
+        t.child(cells(
+            [
+                "資産",
+                "保有額",
+                "現在",
+                "基本",
+                "動的",
+                "目標額",
+                "差額の目安",
+            ]
+            .map(String::from),
+            true,
+        ))
+    });
     for row in &r.rows {
         let trade = match (row.asset == CASH, row.trade.signum()) {
             (_, 0) => "売買不要",
@@ -262,6 +261,33 @@ fn detail(i: &Input, r: &Report) -> Div {
         } else {
             format!("{trade} {}", money(row.trade.unsigned_abs()))
         };
+        if stacked {
+            table = table.child(
+                stack()
+                    .border_t_1()
+                    .border_color(rgb(0xe2ebea))
+                    .pt_3()
+                    .child(title(row.asset.clone()))
+                    .child(
+                        div()
+                            .debug_selector(|| format!("差額 {}", row.asset))
+                            .text_color(rgb(0x096e63))
+                            .child(format!("差額の目安　{action}")),
+                    )
+                    .child(
+                        line()
+                            .child(format!("保有額　{}", money(row.value)))
+                            .child(format!("目標額　{}", money(row.target))),
+                    )
+                    .child(
+                        line()
+                            .child(format!("現在　{}%", percent(row.current_bp)))
+                            .child(format!("基本　{}%", percent(row.base_bp)))
+                            .child(format!("動的　{}%", percent(row.target_bp))),
+                    ),
+            );
+            continue;
+        }
         table = table.child(
             div()
                 .border_t_1()
@@ -342,7 +368,8 @@ fn detail(i: &Input, r: &Report) -> Div {
     body
 }
 impl Render for Dashboard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = window.viewport_size().width < px(1020.);
         let mut nav = line().child(title(if self.demo {
             "Alloc Tilt　／　架空データ"
         } else {
@@ -413,7 +440,7 @@ impl Render for Dashboard {
                     }))
                     .when(!self.error.is_empty(),|bar|bar.child(button("変更を破棄して再読み込み",cx,|s,cx|s.reload(cx))))
                     ;
-                (2, detail(i, r))
+                (2, detail(i, r, narrow))
             }
             Page::Detail(n) => {
                 let s = &self.history[*n].snapshot;
@@ -433,7 +460,7 @@ impl Render for Dashboard {
                         Ok(())
                     }))
                     .child(format!("{}　記録 #{}", s.as_of, s.revision));
-                (3, detail(&s.input, &s.report))
+                (3, detail(&s.input, &s.report, narrow))
             }
             Page::History => {
                 nav = nav.child(button("最新に戻る", cx, |s, cx| s.reload(cx)));
@@ -518,7 +545,7 @@ impl Render for Dashboard {
                                 cx.notify()
                             }))
                     })
-                    .child(div().min_w(px(1020.)).p_5().child(body)),
+                    .child(div().p_5().child(body)),
             )
     }
 }
@@ -553,7 +580,8 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("x");
     click(cx, "計算して確認");
     view.read_with(cx, |s, _| {
-        assert!(matches!(s.page, Page::Edit), "{}", s.error)
+        assert!(matches!(s.page, Page::Edit), "{}", s.error);
+        assert_eq!(s.error, "現金は0以上の整数です");
     });
     click(cx, "現金残高（円）");
     cx.simulate_keystrokes("cmd-a");
@@ -578,6 +606,12 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
         assert_eq!(s.form.read(cx).unwrap().data.cash, 240000)
     });
 
+    click(cx, "現金残高（円）");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("99999200000");
+    click(cx, "計算して確認");
+    assert!(cx.debug_bounds("差額 海の株式").is_some());
+    click(cx, "入力に戻る");
     click(cx, "現金残高（円）");
     for _ in 0..28 {
         cx.simulate_keystrokes("tab");
