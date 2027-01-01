@@ -183,6 +183,10 @@ impl Directory {
                     && s.input.evaluate(parse(&s.as_of)?)? == s.report,
                 "履歴 {revision} の整合性を確認できません"
             );
+            if s.input.plan.strategy == Strategy::Weighted {
+                s.input.check_history_at(&history, &s.as_of)
+                    .with_context(|| format!("履歴 #{revision} は以前の記録と矛盾しています。原本を保管し、保存時の履歴を確認してください"))?;
+            }
             read.0.push((p.clone(), meta));
             history.push(entry);
         }
@@ -195,8 +199,8 @@ impl Directory {
             history.last().map(|e| &e.checksum) == expected.map(|e| &e.checksum),
             "履歴が変更されました。再読み込みしてください"
         );
-        input.check_history(&history)?;
         let date = today();
+        input.check_history_at(&history, &date.to_string())?;
         let report = input.evaluate(date)?;
         let snapshot = Snapshot {
             version: input.plan.version(),
@@ -289,6 +293,9 @@ impl Input {
         self.check_history(last.map_or(&[], std::slice::from_ref))
     }
     pub fn check_history(&self, history: &[Entry]) -> Result<()> {
+        self.check_history_at(history, &today().to_string())
+    }
+    fn check_history_at(&self, history: &[Entry], now: &str) -> Result<()> {
         let last = history.last();
         let Some(last) = last else { return Ok(()) };
         let old = &last.snapshot.input;
@@ -315,7 +322,6 @@ impl Input {
                         .map(|q| (name_key(&p.product), (&p.product, q)))
                 })
                 .collect();
-            let now = today().to_string();
             let mut checked_peaks = HashSet::new();
             let mut latest_prices = std::collections::HashMap::new();
             let mut observed_days = HashSet::new();
@@ -355,13 +361,14 @@ impl Input {
                         if let Some(prior) = old_peak
                             && checked_peaks.insert(product)
                         {
+                            // A later revision on the same day can record a new
+                            // price without a peak. Only that exact price can fill the gap.
+                            let fills_latest = peak.date == *latest && peak.nav == *latest_nav;
                             if peak.nav > prior.nav {
                                 ensure!(
                                     peak.date.as_str() > latest.as_str()
                                         || same_day_update
-                                        || peak.date == *latest
-                                            && peak.nav == *latest_nav
-                                            && peak.date.as_str() > date,
+                                        || fills_latest,
                                     "{product} の新しい最高値は記録 #{revision} の価格（{latest}・{latest_nav}円）より後の日付を指定してください"
                                 );
                             }
@@ -371,9 +378,8 @@ impl Input {
                                 } else {
                                     peak.nav > prior.nav
                                         && (peak.date.as_str() > date
-                                            || peak.date == h.date
-                                                && h.date == date
-                                                && h.date == now)
+                                            || fills_latest
+                                            || same_day_update)
                                 },
                                 "{product} の最高値・日付が記録 #{} の最高値（{}・{}円）と矛盾しています",
                                 entry.snapshot.revision,
@@ -427,9 +433,7 @@ impl Input {
                         } else {
                             m.ath > prev.ath
                                 && (m.ath_date > prev.date
-                                    || m.ath_date == m.date
-                                        && m.date == prev.date
-                                        && m.date == today().to_string())
+                                    || m.ath_date == m.date && m.date == prev.date && m.date == now)
                         },
                     "資産 {number} の現在値の日付・最高値・最高値の日付が前回と矛盾しています"
                 );
@@ -710,4 +714,51 @@ fn omitted_peak_does_not_move_last_price_day_back() {
     peak.nav = 15000;
     peak.date = ago(0);
     store.save(Some(&third), input).unwrap();
+
+    let mut history = store.load().unwrap();
+    // A previous build could persist an internally consistent report with
+    // a peak dated before the most recent known price. Keep the files intact.
+    let mut broken = history[2].clone();
+    broken.snapshot.input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(3);
+    broken.snapshot.report = broken.snapshot.input.evaluate(today()).unwrap();
+    broken.checksum = digest(&broken.snapshot).unwrap();
+    let path = store.0.join("000000000003.json");
+    let bytes = serde_json::to_vec(&broken).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(store.load().unwrap_err().to_string().contains("履歴 #3"));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    history.truncate(2);
+    let quote = history[1].snapshot.input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap();
+    quote.date = ago(4);
+    quote.nav = 17000;
+    let mut next = weighted_sample();
+    let peak = next.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap();
+    peak.date = ago(4);
+    peak.nav = 17000;
+    next.check_history(&history).unwrap();
+    next.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav = 18000;
+    assert!(next.check_history(&history).is_err());
 }

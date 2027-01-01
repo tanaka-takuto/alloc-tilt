@@ -219,7 +219,7 @@ impl Store {
         let entries = self.load()?;
         ensure!(
             entries == expected,
-            "履歴が変わりました。再読み込みしてください"
+            "履歴が変わったため、保存先の切り替えを中止しました"
         );
         let child = Self::folder();
         mkdirat(&parent.1, child, Mode::RWXU)
