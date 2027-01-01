@@ -353,19 +353,16 @@ impl Dashboard {
                     .child(crate::form::Hint(
                         self.form.assets[n].id(),
                         "大きいほど下落時に目標配分が増えます。0なら自身の下落には反応しません。",
+                        self.form.scroll.clone(),
                     )),
             )
             .child(track)
     }
     fn edit(&self, cx: &mut Context<Self>, preview: &Option<(Input, Report)>) -> Div {
-        let mut view =
-            stack().child(card().child(title("現金")).child(self.form.account.render([
-                "",
-                "",
-                "",
-                "現金の基本配分（%）",
-                "現金の上限（%・任意）",
-            ])));
+        let mut view = stack().child(card().child(title("現金")).child(self.form.account.render(
+            &self.form.scroll,
+            ["", "", "", "現金の基本配分（%）", "現金の上限（%・任意）"],
+        )));
         for (n, f) in self.form.assets.iter().enumerate() {
             view = view.child(
                 card()
@@ -405,7 +402,10 @@ impl Dashboard {
                                 ))
                             }),
                     )
-                    .child(f.render(["資産名", "基本配分（%）", "配分上限（%・任意）"]))
+                    .child(f.render(
+                        &self.form.scroll,
+                        ["資産名", "基本配分（%）", "配分上限（%・任意）"],
+                    ))
                     .child(self.slider(n, cx))
                     .when_some(preview.as_ref(), |d, (i, r)| {
                         d.child(crate::chart::plot(i, n + 1, &r.rows[n + 1]))
@@ -439,13 +439,16 @@ impl Dashboard {
                     },
                 )));
         }
-        let mut view = stack().child(self.form.account.render([
-            "現金残高（円）",
-            "確認日（YYYY-MM-DD）",
-            "保有状況の取得元",
-            "",
-            "",
-        ]));
+        let mut view = stack().child(self.form.account.render(
+            &self.form.scroll,
+            [
+                "現金残高（円）",
+                "確認日（YYYY-MM-DD）",
+                "保有状況の取得元",
+                "",
+                "",
+            ],
+        ));
         for (idx, a) in self.form.assets.iter().enumerate() {
             let id = a.id();
             let name = a.text(0, cx);
@@ -538,7 +541,10 @@ impl Dashboard {
                         .border_t_1()
                         .border_color(rgb(0xe4ebec))
                         .pt_2()
-                        .child(f.render(["商品名", "現在評価額（円）", "", "", "", "", ""]))
+                        .child(f.render(
+                            &self.form.scroll,
+                            ["商品名", "現在評価額（円）", "", "", "", "", ""],
+                        ))
                         .when(f.renamed_quote(cx), |d| {
                             d.child(
                                 line()
@@ -560,15 +566,18 @@ impl Dashboard {
                         })
                         .child(tools)
                         .when(f.expanded, |d| {
-                            d.child(f.render([
-                                "",
-                                "",
-                                "現在値（円）",
-                                "現在値の取得元",
-                                "過去最高値 ATH（円）",
-                                "最高値の日付（YYYY-MM-DD）",
-                                "最高値の取得元",
-                            ]))
+                            d.child(f.render(
+                                &self.form.scroll,
+                                [
+                                    "",
+                                    "",
+                                    "現在値（円）",
+                                    "現在値の取得元",
+                                    "過去最高値 ATH（円）",
+                                    "最高値の日付（YYYY-MM-DD）",
+                                    "最高値の取得元",
+                                ],
+                            ))
                             .child(muted(price_day("現在値", f.price_date(2, cx))))
                         }),
                 );
@@ -806,8 +815,12 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                                     peak.source
                                 )))
                                 .child(muted(format!(
-                                    "下落 {:.2}%",
-                                    100. * (1. - q.nav as f64 / peak.nav as f64)
+                                    "下落 {}%",
+                                    percent(
+                                        ((peak.nav - q.nav) as u128 * FULL as u128
+                                            / peak.nav as u128)
+                                            as u64
+                                    )
                                 )))
                                 .child(muted(format!(
                                     "構成 {:.2}%",
@@ -1487,8 +1500,11 @@ impl Render for Dashboard {
                         } else {
                             label
                         }))
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_click(cx.listener(move |s, _, w, cx| {
                             s.navigate(n, cx);
+                            if matches!(n, 1 | 2) {
+                                s.form.focus_first(n == 2, w, cx)
+                            }
                             cx.notify()
                         })),
                 );
@@ -1621,6 +1637,14 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
         cx.debug_bounds("ヒント この商品の保有総額です。変更しても価格の日付は変わりません。")
             .is_some()
     );
+    click(cx, "アセットアロケーション設定");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ヒント 上限を超えた分は他の資産に配ります。空欄なら上限なしです。")
+            .is_some()
+    );
+    click(cx, "保有資産");
     click(cx, "商品 1 の所属を変更");
     click(cx, "資産 1　海の株式");
     for label in [

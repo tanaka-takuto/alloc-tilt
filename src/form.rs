@@ -23,13 +23,19 @@ fn bp(s: &str) -> Result<u64> {
     Ok(v)
 }
 #[derive(IntoElement)]
-pub struct Hint(pub gpui::EntityId, pub &'static str);
+pub struct Hint(pub gpui::EntityId, pub &'static str, pub gpui::ScrollHandle);
 impl RenderOnce for Hint {
     fn render(self, w: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
         let state = w.use_keyed_state(("hint-state", self.0), cx, |_, cx| {
-            (cx.focus_handle().tab_stop(true), false)
+            (
+                cx.focus_handle().tab_stop(true),
+                false,
+                std::cell::Cell::new(false),
+            )
         });
-        let (focus, hover) = state.read(cx).clone();
+        let (focus, hover, _) = state.read(cx).clone();
+        let focused = focus.is_focused(w);
+        let reveal = !state.read(cx).2.replace(focused) && focused;
         let visible = hover || focus.is_focused(w);
         div()
             .id(("help", self.0))
@@ -39,6 +45,29 @@ impl RenderOnce for Hint {
             .rounded_sm()
             .focus(|d| d.bg(rgb(0xc4e5dd)))
             .child("ⓘ")
+            .when(reveal, |d| {
+                d.child(
+                    gpui::canvas(
+                        move |b, w, _| {
+                            let scroll = self.2;
+                            let viewport = scroll.bounds();
+                            let mut offset = scroll.offset();
+                            offset.y += (viewport.top() + px(12.) - b.top()).max(px(0.))
+                                + (viewport.bottom() - px(48.) - b.bottom()).min(px(0.));
+                            if offset != scroll.offset() {
+                                w.on_next_frame(move |w, _| {
+                                    scroll.set_offset(offset);
+                                    w.refresh()
+                                });
+                                w.request_animation_frame()
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .on_hover(move |hover, _, cx| {
                 state.update(cx, |s, cx| {
                     s.1 = *hover;
@@ -114,7 +143,7 @@ impl<const N: usize> Fields<N> {
             .each_ref()
             .map(|e| e.read(cx).content.to_string())
     }
-    pub fn render(&self, labels: [&'static str; N]) -> Div {
+    pub fn render(&self, scroll: &gpui::ScrollHandle, labels: [&'static str; N]) -> Div {
         div().flex().flex_wrap().gap_3().children(
             self.inputs
                 .iter()
@@ -149,7 +178,9 @@ impl<const N: usize> Fields<N> {
                                 .text_sm()
                                 .text_color(rgb(0x426367))
                                 .child(label)
-                                .when_some(help, |d, h| d.child(Hint(f.entity_id(), h))),
+                                .when_some(help, |d, h| {
+                                    d.child(Hint(f.entity_id(), h, scroll.clone()))
+                                }),
                         )
                         .child(f.clone())
                 }),
@@ -178,6 +209,12 @@ pub struct Form {
     pub products: Vec<Fields<7>>,
 }
 impl Form {
+    pub fn focus_first(&self, holdings: bool, w: &mut gpui::Window, cx: &mut App) {
+        let focus = self.account.inputs[if holdings { 0 } else { 3 }]
+            .read(cx)
+            .focus_handle(cx);
+        w.focus(&focus, cx);
+    }
     pub fn reveal_focus(&self, w: &gpui::Window, cx: &App) {
         let fields = self
             .account
