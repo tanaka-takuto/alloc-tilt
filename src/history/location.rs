@@ -155,18 +155,13 @@ impl Store {
         store.verify_location()?;
         if generation > 0 {
             let receipt = format!("{name}-receipt-{generation:012}");
-            if !store.base.names()?.contains(&receipt) {
-                // Interrupted after publishing location. Do not permit a single
-                // append until both the copy and the recovery receipt are durable.
-                store.load()?;
-                store
-                    .base
-                    .publish(&receipt, b"committed")
-                    .context("切替の完了を記録できません。設定の権限を確認してください")?;
-            }
+            let guard = store
+                .base
+                .read_setting(&receipt)
+                .context("保存先の確認記録がありません。設定を復元してください")?;
             ensure!(
-                store.base.read_setting(&receipt)? == b"committed",
-                "保存先の完了記録が破損しています"
+                guard == b"committed" || guard == store.active.read_setting(MARKER)?,
+                "保存先の確認記録が一致しません"
             );
         }
         Ok(store)
@@ -255,15 +250,14 @@ impl Store {
                 && self.load()? == entries,
             "移行内容が一致しません"
         );
+        // Sync the guard first. A missing location must never select the old
+        // directory, even if the process stopped before the first reopen.
         self.base
-            .publish(&format!("{}-location-{generation:012}", PORTFOLIO), &bytes)
-            .context("切替結果を確認できません。再読み込みしてください")?;
+            .publish(&format!("{PORTFOLIO}-receipt-{generation:012}"), &bytes)
+            .context("切替の確認記録を作成できません")?;
         self.base
-            .publish(
-                &format!("{}-receipt-{generation:012}", PORTFOLIO),
-                b"committed",
-            )
-            .context("切替後の確認が必要です。再読み込みしてください")?;
+            .publish(&format!("{PORTFOLIO}-location-{generation:012}"), &bytes)
+            .context("切替が完了していません。設定を復元してください")?;
         ensure!(
             dest.load()? == entries && dest.read_setting(MARKER)? == bytes,
             "切替後の照合に失敗しました。再読み込みしてください"
@@ -288,8 +282,9 @@ fn switch_and_reopen() {
 
     let receipt = base.join("portfolio-receipt-000000000001");
     std::fs::rename(&receipt, base.join("interrupted")).unwrap();
+    assert!(open().is_err());
+    std::fs::rename(base.join("interrupted"), &receipt).unwrap();
     let s = open().unwrap();
-    assert_eq!(std::fs::read(&receipt).unwrap(), b"committed");
     assert_eq!(s.path(), path);
     assert!(s.relocate(&parent, std::slice::from_ref(&e)).is_err());
     let s = open().unwrap();
