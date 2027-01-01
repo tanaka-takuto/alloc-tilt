@@ -126,7 +126,11 @@ impl Input {
                 let d = fresh(&m.date, &m.source, as_of)?;
                 label(&m.ath_source)?;
                 ensure!(
-                    m.price > 0 && m.price <= m.ath && m.ath <= MAX && parse(&m.ath_date)? <= d,
+                    m.price > 0
+                        && m.price <= m.ath
+                        && m.ath <= MAX
+                        && parse(&m.ath_date)? <= d
+                        && (m.ath_date != m.date || m.price == m.ath),
                     "{} の現在値・最高値・最高値の日付を確認してください。高値更新時は最高値も更新してください",
                     a.name
                 );

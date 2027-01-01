@@ -30,6 +30,8 @@ pub fn run(args: &[String], demo: bool) -> Result<Value> {
     match args.as_slice() {
         ["show"] => Ok(json!({"entry":last,"stale":s.input.calculate(today()).is_err()})),
         ["template"] => Ok(json!(Update {
+            demo,
+            checksum: last.checksum.clone(),
             revision: s.revision,
             data: s.input.data.clone()
         })),
@@ -42,7 +44,9 @@ pub fn run(args: &[String], demo: bool) -> Result<Value> {
         ["validate" | "import"] => {
             let update: Update = serde_json::from_reader(std::io::stdin().lock())?;
             ensure!(
-                update.revision == s.revision,
+                update.revision == s.revision
+                    && update.demo == demo
+                    && update.checksum == last.checksum,
                 "古い版です。template を再取得してください"
             );
             let input = Input {

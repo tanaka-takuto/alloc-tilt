@@ -1,23 +1,8 @@
 mod cli;
-use gpui::{
-    App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
-};
-
-struct Welcome;
-
-impl Render for Welcome {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x122328))
-            .text_color(rgb(0xa8ebd6))
-            .text_3xl()
-            .child("Alloc Tilt")
-    }
-}
+mod field;
+mod form;
+mod ui;
+use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 
 fn main() {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
@@ -39,7 +24,8 @@ fn main() {
     gpui_platform::application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
-            let bounds = Bounds::centered(None, size(px(720.), px(480.)), cx);
+            field::bind(cx);
+            let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
             let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -54,7 +40,7 @@ fn main() {
                             });
                         });
                     }
-                    cx.new(|_| Welcome)
+                    cx.new(|cx| ui::Dashboard::new(demo, cx))
                 },
             );
             cx.spawn(async move |cx| {

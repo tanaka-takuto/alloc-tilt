@@ -16,6 +16,8 @@ record!(Entry {
     checksum: String
 });
 record!(Update {
+    demo: bool,
+    checksum: String,
     revision: usize,
     data: Data
 });
