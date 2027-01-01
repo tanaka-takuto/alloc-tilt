@@ -4,6 +4,7 @@ use std::io::Write;
 mod field;
 mod form;
 mod ui;
+mod update;
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 
 fn main() -> std::process::ExitCode {
@@ -69,6 +70,7 @@ fn main() -> std::process::ExitCode {
                     cx.update(|cx| cx.quit());
                     std::process::exit(1);
                 }
+                cx.update(|_| update::start());
             })
             .detach();
             cx.activate(true);

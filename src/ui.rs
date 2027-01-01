@@ -941,6 +941,8 @@ impl Dashboard {
     }
     fn settings(&self, cx: &mut Context<Self>) -> Div {
         let mut view = card()
+            .child(title(concat!("Alloc Tilt ", env!("CARGO_PKG_VERSION"))))
+            .child(line().child(button("更新を確認", cx, |_, _| crate::update::check())))
             .child(title("履歴の保存先"))
             .child(muted("現在のフォルダ"))
             .child(self.state.path.display().to_string())
@@ -1054,6 +1056,7 @@ impl Render for Dashboard {
         let compact = window.viewport_size().width < px(900.);
         let narrow = window.viewport_size().width < px(1030.);
         let dirty = self.state.conflict || self.form.values(cx) != self.state.original;
+        crate::update::protect_draft(dirty || self.state.pending.is_some());
         let editing = matches!(self.page, Page::Edit | Page::Holdings);
         let preview = if editing {
             let result = self.draft(cx);

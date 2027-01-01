@@ -109,6 +109,7 @@ name = "alloc-tilt"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cc",
  "gpui",
  "gpui_platform",
  "icu_normalizer",
