@@ -32,6 +32,10 @@ struct Session {
     help: bool,
     holdings: bool,
     original: Vec<String>,
+    conflict: bool,
+    validating: bool,
+    discard: bool,
+    read_failed: bool,
 }
 fn stack() -> Div {
     div().flex().flex_col().gap_3().flex_shrink_0()
@@ -100,6 +104,7 @@ fn button(
                 return;
             }
             this.error.clear();
+            this.state.validating = false;
             if let Err(e) = action(this, cx) {
                 this.error = format!("{e:#}")
             }
@@ -148,6 +153,10 @@ impl Dashboard {
         Ok(store)
     }
     fn draft(&self, cx: &App) -> Result<(Input, Report)> {
+        anyhow::ensure!(
+            !self.state.conflict,
+            "下書きの作成後に履歴が変わりました。最新の記録から入力し直してください"
+        );
         let input = self.form.read(cx)?;
         input.check_update(self.history.last())?;
         let report = input.calculate(today())?;
@@ -380,8 +389,8 @@ impl Dashboard {
             s.form.add_asset(cx);
             Ok(())
         });
-        view.child(line().child(add).child(button("保有資産へ →", cx, |s, _| {
-            s.navigate(2);
+        view.child(line().child(add).child(button("保有資産へ →", cx, |s, cx| {
+            s.navigate(2, cx);
             Ok(())
         })))
     }
@@ -704,8 +713,36 @@ fn bar(bp: u64, color: u32) -> Div {
         )
 }
 impl Dashboard {
-    fn navigate(&mut self, n: usize) {
+    // Refresh the read-only views independently of the revision a draft was based on.
+    fn refresh_records(&mut self, cx: &mut App) -> Result<()> {
+        let store = Store::open(self.demo)?;
+        let history = store.load()?;
+        self.apply_records(store.path().to_owned(), history, cx);
+        Ok(())
+    }
+    fn apply_records(&mut self, path: std::path::PathBuf, history: Vec<Entry>, cx: &mut App) {
+        if self.history != history || self.state.path != path {
+            if self.state.conflict || self.form.values(cx) != self.state.original {
+                self.state.conflict = true;
+            } else {
+                self.form = Form::new(history.last().map(|e| &e.snapshot.input), cx);
+                self.state.original = self.form.values(cx);
+            }
+            self.history = history;
+            self.state.path = path;
+        }
+    }
+    fn navigate(&mut self, n: usize, cx: &mut App) {
         self.error.clear();
+        self.state.discard = false;
+        self.state.read_failed = false;
+        if !matches!(n, 1 | 2)
+            && !self.state.path.as_os_str().is_empty()
+            && let Err(e) = self.refresh_records(cx)
+        {
+            self.error = format!("読み込みに失敗しました。{e:#}");
+            self.state.read_failed = true;
+        }
         self.state.folder_input = None;
         self.state.pending = None;
         self.state.notice.clear();
@@ -763,8 +800,8 @@ impl Dashboard {
                         )
                         .child(metric("買い増しの目安", sum(1)))
                         .child(metric("売却の目安", sum(-1)))
-                        .child(button("リバランスへ →", cx, |s, _| {
-                            s.navigate(3);
+                        .child(button("リバランスへ →", cx, |s, cx| {
+                            s.navigate(3, cx);
                             Ok(())
                         })),
                 ),
@@ -843,13 +880,15 @@ impl Dashboard {
             view = view
                 .child(muted("新規作成するフォルダ"))
                 .child(path.join(Store::folder(self.demo)).display().to_string())
+                .child(muted("この場所に専用フォルダを新規作成します。既存のフォルダは使えません。"))
+                .pt_6()
                 .child(
                     line()
                         .child(button("キャンセル", cx, |s, _| {
                             s.state.pending = None;
                             Ok(())
                         }))
-                        .child(button("コピーして切り替える", cx, |s, _| {
+                        .mt_5().child(button("コピーして切り替える", cx, |s, _| {
                             let Some(path) = s.state.pending.take() else {
                                 return Ok(());
                             };
@@ -940,11 +979,11 @@ impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = window.viewport_size().width < px(900.);
         let narrow = window.viewport_size().width < px(1250.);
-        let dirty = self.form.values(cx) != self.state.original;
+        let dirty = self.state.conflict || self.form.values(cx) != self.state.original;
         let editing = matches!(self.page, Page::Edit | Page::Holdings);
         let preview = if editing {
             let result = self.draft(cx);
-            if !self.error.is_empty() {
+            if self.state.validating {
                 self.error = result
                     .as_ref()
                     .err()
@@ -967,9 +1006,18 @@ impl Render for Dashboard {
         };
         let mut nav = line().child(title(LABELS[active]));
         if dirty {
-            nav = nav.child(div().text_color(rgb(0x994114)).child("未保存"));
+            nav = nav.child(div().text_color(rgb(0x994114)).child("下書きあり"));
         }
         let (key, body) = match &self.page {
+            _ if self.state.read_failed => (
+                9,
+                card()
+                    .child(title("保存済みの記録を確認できません"))
+                    .child(button("再試行", cx, move |s, cx| {
+                        s.navigate(active, cx);
+                        Ok(())
+                    })),
+            ),
             Page::Settings => (7, self.settings(cx)),
             Page::Rebalance if !self.history.is_empty() => {
                 let s = &self.history.last().unwrap().snapshot;
@@ -998,8 +1046,8 @@ impl Render for Dashboard {
                     .child(line().child(button(
                         "アセットアロケーション設定へ",
                         cx,
-                        |s, _| {
-                            s.navigate(1);
+                        |s, cx| {
+                            s.navigate(1, cx);
                             Ok(())
                         },
                     )));
@@ -1008,7 +1056,7 @@ impl Render for Dashboard {
                     start = start.child(line().child(if self.demo {
                         button("架空の設定を試す", cx, |s, cx| {
                             s.form = Form::new(Some(&sample()), cx);
-                            s.navigate(1);
+                            s.navigate(1, cx);
                             Ok(())
                         })
                         .into_any_element()
@@ -1023,13 +1071,30 @@ impl Render for Dashboard {
             Page::Edit | Page::Holdings => {
                 nav = nav
                     .child(button("計算して確認", cx, |s, cx| {
+                        s.state.discard = false;
+                        s.state.validating = true;
                         let (input, report) = s.draft(cx)?;
+                        s.state.validating = false;
                         s.page = Page::Preview(Box::new(input), report);
                         Ok(())
                     }))
-                    .child(button("変更を破棄して戻る", cx, |s, cx| {
-                        s.reload(cx)
-                    }))
+                    .when(!self.state.discard, |d| {
+                        d.child(button("変更を破棄…", cx, |s, _| {
+                            s.state.discard = true;
+                            Ok(())
+                        }))
+                    })
+                    .when(self.state.discard, |d| {
+                        d.child(button("キャンセル", cx, |s, _| {
+                            s.state.discard = false;
+                            Ok(())
+                        }))
+                        .child(button(
+                            "変更を破棄して戻る",
+                            cx,
+                            |s, cx| s.reload(cx),
+                        ))
+                    })
                     .when(active == 1, |d| {
                         d.child(button("？ 計算方法", cx, |s, _| {
                             s.state.help = !s.state.help;
@@ -1047,7 +1112,16 @@ impl Render for Dashboard {
                 nav = line()
                     .child(button("履歴に保存", cx, |s, cx| {
                         if let Page::Preview(i, _) = &s.page {
-                            s.current_store()?.save(s.history.last(), *i.clone())?;
+                            if let Err(err) = s
+                                .current_store()
+                                .and_then(|store| store.save(s.history.last(), *i.clone()))
+                            {
+                                s.navigate(0, cx);
+                                if !s.state.read_failed && !s.state.conflict {
+                                    return Err(err);
+                                }
+                                return Ok(());
+                            }
                             s.reload(cx)?
                         }
                         Ok(())
@@ -1070,8 +1144,8 @@ impl Render for Dashboard {
             Page::Detail(n) => {
                 let s = &self.history[*n].snapshot;
                 nav = nav
-                    .child(button("履歴一覧", cx, |s, _| {
-                        s.navigate(4);
+                    .child(button("履歴一覧", cx, |s, cx| {
+                        s.navigate(4, cx);
                         Ok(())
                     }))
                     .child(format!("{}　記録 #{}", s.as_of, s.revision));
@@ -1118,7 +1192,7 @@ impl Render for Dashboard {
             }
         };
         let mut side = stack()
-            .w(px(if compact { 124. } else { 238. }))
+            .w(px(if compact { 136. } else { 238. }))
             .h_full()
             .bg(rgb(0x14373e))
             .text_color(rgb(0xffffff))
@@ -1173,7 +1247,7 @@ impl Render for Dashboard {
                         )
                         .child(div().flex_1().min_w_0().child(label))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            s.navigate(n);
+                            s.navigate(n, cx);
                             cx.notify()
                         })),
                 );
@@ -1198,6 +1272,7 @@ impl Render for Dashboard {
                     .flex()
                     .flex_col()
                     .child(nav.p_4().flex_shrink_0())
+                    .when(self.state.conflict,|d|d.child(div().p_2().bg(rgb(0xffe9dc)).text_color(rgb(0x8a341f)).child("履歴または保存先が変わりました。下書きは保存できません。「保有資産」で変更を破棄し、入力し直してください。")))
                     .when(!self.error.is_empty(), |d| {
                         d.child(
                             div()
@@ -1411,4 +1486,61 @@ fn partial_allocations_show_the_gap() {
     assert_eq!(allocation_status(11000, true), "超過 10.00% 未確定あり");
     assert_eq!(allocation_status(9200, true), "不足 8.00% 未確定あり");
     assert!(!allocation_status(FULL, true).contains("設定済み"));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn refresh_keeps_draft_but_never_rebases_it(cx: &mut gpui::TestAppContext) {
+    fn entry(revision: usize, cash: u64) -> Entry {
+        let mut input = sample();
+        input.data.cash = cash;
+        Entry {
+            snapshot: Snapshot {
+                version: 2,
+                revision,
+                previous: String::new(),
+                saved_at: 0,
+                as_of: today().to_string(),
+                report: input.calculate(today()).unwrap(),
+                input,
+            },
+            checksum: revision.to_string(),
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let form = Form::new(Some(&sample()), cx);
+        let original = form.values(cx);
+        let mut s = Dashboard {
+            demo: true,
+            history: vec![entry(1, 200000)],
+            form,
+            page: Page::Edit,
+            error: String::new(),
+            state: Session {
+                original,
+                ..Default::default()
+            },
+        };
+        let mut draft = sample();
+        draft.data.cash = 230000;
+        s.form = Form::new(Some(&draft), cx);
+        assert_eq!(s.history[0].snapshot.report.rows[2].trade, -24913);
+        s.apply_records(
+            Default::default(),
+            vec![entry(1, 200000), entry(2, 340000)],
+            cx,
+        );
+        s.navigate(3, cx);
+        s
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        assert!(s.state.conflict);
+        assert!(s.draft(cx).is_err());
+        assert_eq!(s.form.read(cx).unwrap().data.cash, 230000);
+        assert_eq!(
+            s.history.last().unwrap().snapshot.report.rows[2].trade,
+            13599
+        );
+    });
 }

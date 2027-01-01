@@ -59,6 +59,7 @@ fn main() -> std::process::ExitCode {
             let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
             let opening = cx.open_window(
                 WindowOptions {
+                    window_min_size: Some(size(px(640.), px(600.))),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
                 },
