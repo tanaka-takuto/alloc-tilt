@@ -37,10 +37,10 @@ fn digest(s: &Snapshot) -> Result<String> {
 }
 
 // Resolve every child relative to the opened directory, even if its path moves.
-pub struct Store(PathBuf, File);
+struct Directory(PathBuf, File);
 struct ReadSet(Vec<(String, std::fs::Metadata)>);
 impl ReadSet {
-    fn verify(&self, store: &Store) -> Result<()> {
+    fn verify(&self, store: &Directory) -> Result<()> {
         for (name, old) in &self.0 {
             let current =
                 File::from(openat(&store.1, name.as_str(), READ, Mode::empty())?).metadata()?;
@@ -64,19 +64,14 @@ impl ReadSet {
         store.check_location()
     }
 }
-impl Store {
-    pub fn open(demo: bool) -> Result<Self> {
+impl Directory {
+    fn base() -> Result<Self> {
         let home = PathBuf::from(std::env::var_os("HOME").context("HOME が未設定です")?);
         ensure!(home.is_absolute(), "HOME は絶対パスで指定してください");
         let home = home.canonicalize()?;
         let mut path = home;
         let mut dir = File::open(&path)?;
-        for name in [
-            "Library",
-            "Application Support",
-            "Alloc Tilt",
-            if demo { "demo" } else { "portfolio" },
-        ] {
+        for name in ["Library", "Application Support", "Alloc Tilt"] {
             path.push(name);
             if let Err(e) = mkdirat(&dir, name, Mode::RWXU)
                 && e != rustix::io::Errno::EXIST
@@ -101,7 +96,7 @@ impl Store {
             "履歴の保存先が変更されました。再読み込みしてください"
         );
         ensure!(
-            !self.0.ancestors().any(|p| p.join(".git").exists()),
+            self.0.ancestors().all(|p| matches!(p.join(".git").symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)),
             "Git 管理下には保存できません"
         );
         Ok(())
@@ -306,7 +301,7 @@ mod tests {
     #[test]
     fn same_revision_replaced() {
         let home = tempfile::tempdir().unwrap();
-        let store = Store(
+        let store = Directory(
             home.path().canonicalize().unwrap(),
             File::open(home.path()).unwrap(),
         );
@@ -329,7 +324,7 @@ mod replacement {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().canonicalize().unwrap().join("demo");
         std::fs::create_dir(&path).unwrap();
-        let store = Store(path.clone(), File::open(&path).unwrap());
+        let store = Directory(path.clone(), File::open(&path).unwrap());
         let first = store.save(None, sample()).unwrap();
         let (_, read) = store.read_history().unwrap();
         let p = path.join("000000000001.json");
@@ -346,7 +341,7 @@ mod replacement {
     #[test]
     fn same_normalized_identity_keeps_history_checks() {
         let home = tempfile::tempdir().unwrap();
-        let store = Store(
+        let store = Directory(
             home.path().canonicalize().unwrap(),
             File::open(home.path()).unwrap(),
         );
@@ -373,7 +368,7 @@ mod replacement {
     #[test]
     fn no_retroactive_high_on_prior_quote_day() {
         let home = tempfile::tempdir().unwrap();
-        let store = Store(
+        let store = Directory(
             home.path().canonicalize().unwrap(),
             File::open(home.path()).unwrap(),
         );
@@ -395,7 +390,7 @@ mod publication {
     fn reject_extra_entry_or_replaced_temporary_file() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().canonicalize().unwrap();
-        let store = Store(path.clone(), File::open(&path).unwrap());
+        let store = Directory(path.clone(), File::open(&path).unwrap());
         let (_, read) = store.read_history().unwrap();
         let name = ".tmp-test";
         let file = File::create(path.join(name)).unwrap();
@@ -414,7 +409,7 @@ mod publication {
 #[test]
 fn legacy_and_inverse_replay_in_one_history() {
     let home = tempfile::tempdir().unwrap();
-    let store = Store(
+    let store = Directory(
         home.path().canonicalize().unwrap(),
         File::open(home.path()).unwrap(),
     );
@@ -432,3 +427,6 @@ fn legacy_and_inverse_replay_in_one_history() {
     assert_eq!(third.snapshot.version, 3);
     assert_eq!(store.load().unwrap(), [first, second, third]);
 }
+
+mod location;
+pub use location::Store;
