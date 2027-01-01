@@ -4,7 +4,7 @@ Apple Silicon、macOS 15 以降が対象です。配布はリポジトリを公�
 
 ## 初回だけ行う準備
 
-1. GitHub で `release` 環境を作り、デプロイ対象を保護した `v*` タグに限定します。タグの作成・変更権限を配布担当者に限定し、環境の承認者を設定してください。タグがレビュー済みの main のコミットを指すことを承認前に確認します。承認したコードは更新鍵にアクセスできます。
+1. GitHub で `release` 環境を作り、デプロイ対象は保護したブランチ `main` と手動配布用のタグ `v*` に限定します。main は Squash マージのみ、PR と `macos`・`pr-title` の成功を必須にします。タグは Actions の作成を許可し、更新・削除を禁止します。環境の承認者を設定し、対象 SHA と署名処理の変更を確認して承認してください。承認したコードは更新鍵にアクセスできます。
 2. 信頼できる Mac で次のコマンドを実行します。固定した [Sparkle 2.11.2](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.2) の SHA-256 を検査してから、専用の Ed25519 鍵をキーチェーンで生成します。公開鍵を環境の **変数** `SPARKLE_PUBLIC_KEY` に登録します。
 
    ```bash
@@ -16,7 +16,24 @@ Apple Silicon、macOS 15 以降が対象です。配布はリポジトリを公�
 
 ## 安定版を公開する
 
-`Cargo.toml` と `Cargo.lock` のバージョンをそろえ、従来より大きな `X.Y.Z` にします。レビュー済みコミットに対応する `vX.Y.Z` タグの push で Release が動きます。タグの再利用は避けてください。
+作業ブランチから main に PR を出し、タイトルを「種類: 変更内容」の形にします。例は `feat: 保存先を選べるようにする`、`fix(ui): 表示を直す` です。タイトルの編集時も再検査します。未分類はエラーです。
+
+| 前回の安定版以降の PR タイトル | バージョン |
+| --- | --- |
+| 種類やスコープの直後に ! がある（例 `fix!: 履歴形式を変更する`） | major |
+| feat | minor |
+| fix、perf、refactor、revert、build、style、chore | patch |
+| docs、test、ci のみ | 配布なし |
+
+main の CI が成功すると、同じ SHA が main へのマージ済み PR と一致する場合だけ自動配布を計画します。直接 push 単独では配布しません。初回の配布には Cargo の版を使い、以降は前回配布から対象 SHA までの PR の最大の変更種別で版を決めます。配布計画時のタイトルを使うため、マージ後はタイトルを変更しないでください。
+
+タグは CI が通ったコミットを指します。配布ジョブ内だけで Cargo.toml と Cargo.lock を決定した版にそろえて再テストし、設定の表示、アプリのバージョンと Sparkle の更新情報に使います。main やタグのソースに版の変更を書き戻しません。タグから再現するときは専用のクリーンな作業ツリーで `TAG=v1.2.3 node script/release/plan.mjs stamp` のように対象版を適用してください。
+
+手動配布は main 上の対象コミットに、前版より大きい `vX.Y.Z` を付けます。手動と自動は[同じ待ち行列](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)で計画から公開まで直列に処理します。[GITHUB_TOKEN によるタグ作成](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)で後続の push 処理が起動しないため、タグ作成と公開を同じ実行内で完了します。
+
+失敗時は同じ SHA の実行を全ジョブ再実行してください。公開済みの版は再配布せず、同じ SHA の同じ版の自動生成した下書きのみ再開します。別の未配布タグがあると停止します。先にそのタグの実行を復旧してから、新しい SHA の実行をやり直します。古い実行が後から完了しても、新版を巻き戻しません。
+
+`node --test script/release/plan.test.mjs` で版の判定、タグの衝突、下書きからの再開をテストします。公開操作は代役の gh で検査し、GitHub 上にタグや Release は作りません。
 
 ワークフローは版の一致、Rust の検査、使い捨て鍵による署名テストを経てアプリを作ります。コードをアドホック署名し、内包するフレームワークも検証します。ZIP と更新情報を別々に署名・検証してから、GitHub Releases に `Alloc-Tilt-arm64.zip` と `appcast.xml` を公開します。鍵の不足や不一致で公開は止まります。アップロード失敗時は下書きの状態と両ファイルを確認してください。最新版の更新情報は `releases/latest/download/appcast.xml` から取得するため、手動でプレリリースや旧版を Latest に指定しないでください。
 

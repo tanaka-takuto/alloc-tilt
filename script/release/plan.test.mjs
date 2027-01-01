@@ -1,0 +1,99 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { writeFileSync, mkdtempSync, rmSync, copyFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { level, plan, stamp } from "./plan.mjs";
+
+const pull = (title, merge_commit_sha = "head") =>
+  ({ title, merge_commit_sha, merged_at: "today", base: { ref: "main" } });
+const first = {
+  initial: "v0.1.0", tags: new Map(), published: new Set(),
+  history: ["head", "previous", "base"], pulls: [pull("feat: first")],
+};
+const after = { ...first, tags: new Map([["v1.9.9", "base"]]), published: new Set(["v1.9.9"]) };
+
+test("classify titles without evaluating user input", () => {
+  for (const kind of ["fix", "perf", "build", "refactor", "chore", "style", "revert"])
+    assert.equal(level(kind + ": $(exit 1)"), 1);
+  for (const kind of ["ci", "docs", "test"]) assert.equal(level(kind + ": x"), 0);
+  assert.equal(level("feat(#5): 機能"), 2);
+  assert.equal(level("docs(ui)!: 互換性なし"), 3);
+  for (const title of ["typo: error", "fix: ", "feat", "constructor: x", "fix(): x"])
+    assert.throws(() => level(title));
+});
+
+test("initial release uses Cargo and only a merged PR at HEAD triggers distribution", () => {
+  assert.equal(plan(first), "v0.1.0");
+  for (const p of [pull("feat: old", "previous"), { ...pull("fix: x"), merged_at: null },
+    { ...pull("fix: x"), base: { ref: "dev" } }, pull("docs: only")])
+    assert.equal(plan({ ...first, pulls: [p] }), null);
+});
+
+test("highest level since release wins, older PRs and unrelated branches do not count", () => {
+  const choose = title => plan({ ...after, pulls: [pull("docs: x"), pull(title, "previous"),
+    pull("feat!: old", "base"), pull("feat!: foreign", "other")] });
+  assert.equal(choose("fix: x"), "v1.9.10");
+  assert.equal(choose("feat: x"), "v1.10.0");
+  assert.equal(choose("fix!: x"), "v2.0.0");
+  assert.equal(choose("ci: x"), null);
+  assert.throws(() => choose("unknown: x"));
+});
+
+test("retry only for the same tag and commit, never replace a release", () => {
+  const pending = { ...first, tags: new Map([["v0.1.0", "head"]]) };
+  assert.equal(plan(pending), "v0.1.0");
+  assert.equal(plan({ ...pending, manual: "v0.1.0" }), "v0.1.0");
+  assert.equal(plan({ ...pending, published: new Set(["v0.1.0"]) }), null);
+  assert.throws(() => plan({ ...pending, manual: "v1.0.0" }));
+  assert.throws(() => plan({ ...pending, history: ["new", "head"], pulls: [pull("fix: x", "new")] }));
+  assert.throws(() => plan({ ...after, manual: "v1.0.0" }));
+  assert.throws(() => plan({ ...after, manual: "v2.0.0-beta" }));
+});
+
+test("dry run changes only the application version in both Cargo files", t => {
+  const dir = mkdtempSync(join(tmpdir(), "alloc-version-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["Cargo.toml", "Cargo.lock"]) {
+    const dest = join(dir, name);
+    copyFileSync(name, dest);
+    stamp(dest, "v7.8.9");
+    assert.match(readFileSync(dest, "utf8"), /name = "alloc-tilt"\nversion = "7.8.9"/);
+  }
+  const cargo = readFileSync(join(dir, "Cargo.toml"), "utf8");
+  assert.ok(cargo.includes('[package]'));
+  assert.throws(() => stamp(join(dir, "Cargo.toml"), "v1.0.0\nINJECT=1"));
+});
+
+test("publish dry run uses the CI SHA, resumes an owned draft and rejects a moved tag", t => {
+  const dir = mkdtempSync(join(tmpdir(), "alloc-publish-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const version = readFileSync("Cargo.toml", "utf8").match(/^version = "([^"]+)"/m)[1];
+  const stub = join(dir, "gh");
+  writeFileSync(stub, `#!/bin/bash
+echo "$*" >> "$RUNNER_TEMP/calls"
+case "$1 $2" in
+  "api "*/git/ref/*) [[ "$MODE" != new ]] ;;
+  "api "*/commits/*) if [[ "$MODE" == moved ]]; then echo wrong; else echo "$GITHUB_SHA"; fi ;;
+  "release view")
+    [[ "$MODE" != new ]] || exit 1
+    printf '[true,"<!-- alloc-tilt:%s -->"]' "$GITHUB_SHA" ;;
+  *) exit 0 ;;
+esac
+`, { mode: 0o755 });
+  const run = mode => {
+    writeFileSync(join(dir, "calls"), "");
+    execFileSync("script/release/publish.sh", { env: { ...process.env,
+      PATH: dir + ":" + process.env.PATH, MODE: mode, GITHUB_SHA: sha,
+      GITHUB_REPOSITORY: "test/fixture", RUNNER_TEMP: dir, TAG: "v" + version, VERSION: version } });
+    return readFileSync(join(dir, "calls"), "utf8");
+  };
+  const calls = run("new");
+  assert.ok(calls.includes("sha=" + sha));
+  assert.match(calls, /release create[\s\S]*release upload[\s\S]*release edit/);
+  assert.doesNotMatch(run("resume"), /release create/);
+  assert.throws(() => run("moved"));
+  assert.doesNotMatch(readFileSync(join(dir, "calls"), "utf8"), /release upload|release edit/);
+});
