@@ -52,6 +52,10 @@ pub fn today() -> Date {
     (OffsetDateTime::now_utc() + time::Duration::hours(9)).date()
 }
 fn parse(s: &str) -> Result<Date> {
+    ensure!(
+        s.len() == 10 && !s.starts_with("0000"),
+        "日付は西暦1年以降の YYYY-MM-DD で入力してください"
+    );
     Date::parse(s, format_description!("[year]-[month]-[day]"))
         .context("日付は YYYY-MM-DD で入力してください")
 }
@@ -67,7 +71,7 @@ fn fresh(s: &str, source: &str, as_of: Date) -> Result<Date> {
     let d = parse(s)?;
     ensure!(
         (0..=7).contains(&(as_of - d).whole_days()),
-        "{s} は未来または8日以上前です。最新のデータを確認してください"
+        "日付が未来または8日以上前です。最新のデータを確認してください"
     );
     Ok(d)
 }
@@ -92,7 +96,7 @@ fn distribute(total: u64, weights: &[u64]) -> Vec<u64> {
 impl Input {
     pub fn calculate(&self, as_of: Date) -> Result<Report> {
         let Self { plan, data } = self;
-        fresh(&data.date, &data.source, as_of)?;
+        fresh(&data.date, &data.source, as_of).context("保有状況の日付・取得元")?;
         ensure!(data.cash <= MAX, "現金が上限を超えています");
         let mut names = HashSet::new();
         let mut rows = Vec::new();
@@ -100,13 +104,22 @@ impl Input {
             (2..=100).contains(&plan.assets.len()),
             "現金と少なくとも1つの資産を登録してください（最大100件）"
         );
-        for a in &plan.assets {
-            label(&a.name)?;
-            ensure!(names.insert(&a.name), "資産名が重複しています。{}", a.name);
+        ensure!(
+            plan.assets[0].name == CASH,
+            "現金を資産の先頭に置いてください"
+        );
+        for (n, a) in plan.assets.iter().enumerate() {
+            let number = if a.name == CASH {
+                CASH.into()
+            } else {
+                format!("資産 {n}")
+            };
+            label(&a.name).with_context(|| format!("{number} の資産名"))?;
+            ensure!(names.insert(&a.name), "資産名が重複しています。{}", number);
             ensure!(
                 a.base_bp <= a.cap_bp && a.cap_bp <= FULL,
                 "{} の基本配分と上限を確認してください",
-                a.name
+                number
             );
             let cash = a.name == CASH;
             ensure!(
@@ -117,22 +130,25 @@ impl Input {
                 ensure!(a.index.is_empty(), "現金の指数は空欄です");
                 0
             } else {
-                label(&a.index)?;
+                label(&a.index).with_context(|| format!("{number} の指数名"))?;
                 let m = data
                     .markets
                     .iter()
                     .find(|m| m.asset == a.name)
-                    .with_context(|| format!("{} の市場データが必要です", a.name))?;
-                let d = fresh(&m.date, &m.source, as_of)?;
-                label(&m.ath_source)?;
+                    .with_context(|| format!("{} の市場データが必要です", number))?;
+                let d = fresh(&m.date, &m.source, as_of)
+                    .with_context(|| format!("{number} の現在値の日付・取得元"))?;
+                label(&m.ath_source).with_context(|| format!("{number} の最高値の取得元"))?;
                 ensure!(
                     m.price > 0
                         && m.price <= m.ath
                         && m.ath <= MAX
-                        && parse(&m.ath_date)? <= d
+                        && parse(&m.ath_date)
+                            .with_context(|| format!("{number} の最高値の日付"))?
+                            <= d
                         && (m.ath_date != m.date || m.price == m.ath),
                     "{} の現在値・最高値・最高値の日付を確認してください。高値更新時は最高値も更新してください",
-                    a.name
+                    number
                 );
                 (((m.ath - m.price) as u128 * FULL as u128) / m.ath as u128) as u64
             };
@@ -143,7 +159,7 @@ impl Input {
                     (prev.0 + 1..FULL).contains(&s.drop_bp)
                         && (prev.1 + 1..=FULL).contains(&s.add_bp),
                     "{} の下落率と上乗せは正の値を小さい順に設定してください（下落率は100%未満）",
-                    a.name
+                    number
                 );
                 prev = (s.drop_bp, s.add_bp);
                 if drop_bp >= s.drop_bp {
@@ -184,23 +200,25 @@ impl Input {
             "商品と保有データの件数を確認してください（最大1000件）"
         );
         let mut total = data.cash;
-        for p in &plan.products {
-            label(&p.name)?;
+        for (n, p) in plan.products.iter().enumerate() {
+            let number = format!("商品 {}", n + 1);
+            label(&p.name).with_context(|| format!("{number} の商品名"))?;
             ensure!(
                 products.insert(&p.name) && p.asset != CASH && (1..=MAX).contains(&p.unit),
                 "{} の重複、所属資産、単位を確認してください",
-                p.name
+                number
             );
             let h = data
                 .holdings
                 .iter()
                 .find(|h| h.product == p.name)
-                .with_context(|| format!("{} の保有データが必要です", p.name))?;
-            fresh(&h.date, &h.source, as_of)?;
+                .with_context(|| format!("{} の保有データが必要です", number))?;
+            fresh(&h.date, &h.source, as_of)
+                .with_context(|| format!("{number} の基準価額の日付・取得元"))?;
             ensure!(
                 (1..=MAX).contains(&h.nav) && h.quantity <= MAX,
                 "{} の基準価額・数量を確認してください",
-                p.name
+                number
             );
             let value = (h.quantity as u128 * h.nav as u128 + p.unit as u128 / 2) / p.unit as u128;
             ensure!(value <= (MAX - total) as u128, "総額が上限を超えています");
@@ -266,7 +284,7 @@ pub fn sample() -> Input {
         let product = format!("{name}ファンド");
         input.plan.assets.push(Asset {
             name: name.into(),
-            index: format!("{name}指数・終値"),
+            index: format!("{name}指数・未調整終値・1倍"),
             base_bp: base,
             cap_bp: base + 1000,
             steps: vec![

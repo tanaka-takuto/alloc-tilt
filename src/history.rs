@@ -34,6 +34,7 @@ impl Store {
     pub fn open(demo: bool) -> Result<Self> {
         let home = PathBuf::from(std::env::var_os("HOME").context("HOME が未設定です")?);
         ensure!(home.is_absolute(), "HOME は絶対パスで指定してください");
+        let home = home.canonicalize()?;
         let path = home
             .join("Library/Application Support/Alloc Tilt")
             .join(if demo { "demo" } else { "portfolio" });
@@ -41,7 +42,10 @@ impl Store {
             .recursive(true)
             .mode(0o700)
             .create(&path)?;
-        let path = path.canonicalize()?;
+        ensure!(
+            path.canonicalize()? == path,
+            "保存先にシンボリックリンクがあります。通常とデモは別フォルダにしてください"
+        );
         ensure!(
             !path.ancestors().any(|p| p.join(".git").exists()),
             "Git 管理下には保存できません"
@@ -84,10 +88,10 @@ impl Store {
         }
         Ok(history)
     }
-    pub fn save(&self, revision: usize, input: Input) -> Result<Entry> {
+    pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
         let history = self.load()?;
         ensure!(
-            history.len() == revision,
+            history.last().map(|e| &e.checksum) == expected.map(|e| &e.checksum),
             "履歴が変更されました。再読み込みしてください"
         );
         input.check_update(history.last())?;
@@ -95,7 +99,7 @@ impl Store {
         let report = input.calculate(date)?;
         let snapshot = Snapshot {
             version: 1,
-            revision: revision + 1,
+            revision: history.len() + 1,
             previous: history
                 .last()
                 .map_or_else(String::new, |h| h.checksum.clone()),
@@ -111,7 +115,8 @@ impl Store {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
         tmp.write_all(&serde_json::to_vec_pretty(&entry)?)?;
         tmp.as_file().sync_all()?;
-        tmp.persist_noclobber(self.0.join(format!("{:012}.json", revision + 1)))
+        tmp.persist_noclobber(self.0.join(format!("{:012}.json", entry.snapshot.revision)))
+            .map_err(|e| e.error)
             .context("履歴を追加できません。再読み込みしてください")?;
         fs::File::open(&self.0)?.sync_all()?;
         Ok(entry)
@@ -130,8 +135,7 @@ impl Input {
             if let Some(prev) = old.data.holdings.iter().find(|v| v.product == h.product) {
                 ensure!(
                     h.date >= prev.date,
-                    "{} の基準価額の日付が前回より古くなっています",
-                    h.product
+                    "基準価額の日付が前回より古くなっています"
                 );
             }
         }
@@ -146,15 +150,35 @@ impl Input {
             {
                 ensure!(
                     m.date >= prev.date
-                        && m.ath >= prev.ath
-                        && (m.ath == prev.ath
-                            || m.ath_date > prev.date
-                            || m.ath_date == m.date && m.date == prev.date),
-                    "{} の日付・最高値が前回と矛盾しています",
-                    a.name
+                        && if m.ath == prev.ath {
+                            m.ath_date == prev.ath_date
+                        } else {
+                            m.ath > prev.ath
+                                && (m.ath_date > prev.date
+                                    || m.ath_date == m.date && m.date == prev.date)
+                        },
+                    "指数の日付・最高値が前回と矛盾しています"
                 );
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn same_revision_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store(home.path().to_owned());
+        let original = store.save(None, sample()).unwrap();
+        let p = home.path().join("000000000001.json");
+        std::fs::rename(&p, home.path().join(".backup")).unwrap();
+        let mut other = sample();
+        other.plan.assets[1].steps.clear();
+        store.save(None, other).unwrap();
+        assert!(store.save(Some(&original), sample()).is_err());
+        assert_eq!(store.load().unwrap().len(), 1);
     }
 }

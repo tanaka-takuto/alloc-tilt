@@ -177,7 +177,7 @@ impl Form {
             assets: vec![Asset {
                 name: CASH.into(),
                 index: String::new(),
-                base_bp: bp(&base)?,
+                base_bp: bp(&base).context("現金の基本配分")?,
                 cap_bp: FULL,
                 steps: vec![],
             }],
@@ -214,24 +214,31 @@ impl Form {
             plan.assets.push(Asset {
                 name,
                 index,
-                base_bp: bp(&base)?,
-                cap_bp: bp(&cap)?,
-                steps: rules(&steps)?,
+                base_bp: bp(&base).with_context(|| format!("資産 {number} の基本配分"))?,
+                cap_bp: bp(&cap).with_context(|| format!("資産 {number} の上限"))?,
+                steps: rules(&steps).with_context(|| format!("資産 {number} のルール"))?,
             });
         }
-        for row in &self.products {
+        for (n, row) in self.products.iter().enumerate() {
+            let number = n + 1;
             let [name, asset, unit, quantity, nav, date, source] = row.read(cx);
             data.holdings.push(Holding {
                 product: name.clone(),
-                quantity: quantity.parse().context("保有数量は整数です")?,
-                nav: nav.parse().context("基準価額は整数です")?,
+                quantity: quantity
+                    .parse()
+                    .with_context(|| format!("商品 {number} の保有数量は整数です"))?,
+                nav: nav
+                    .parse()
+                    .with_context(|| format!("商品 {number} の基準価額は整数です"))?,
                 date,
                 source,
             });
             plan.products.push(Product {
                 name,
                 asset,
-                unit: unit.parse().context("基準口数は整数です")?,
+                unit: unit
+                    .parse()
+                    .with_context(|| format!("商品 {number} の基準口数は整数です"))?,
             });
         }
         Ok(Input { plan, data })

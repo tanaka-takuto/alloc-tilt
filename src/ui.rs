@@ -4,6 +4,7 @@ use anyhow::Result;
 use gpui::{App, Context, Div, SharedString, Window, div, prelude::*, px, relative, rgb};
 
 enum Page {
+    Unavailable,
     Edit,
     Preview(Box<Input>, Report),
     Detail(usize),
@@ -69,6 +70,7 @@ fn button(
         .on_click(cx.listener(move |this, _, _, cx| {
             this.error.clear();
             if let Err(e) = action(this, cx) {
+                this.page = Page::Unavailable;
                 this.error = format!("{e:#}")
             }
             cx.notify();
@@ -103,7 +105,11 @@ impl Dashboard {
         Ok(())
     }
     fn edit(&self, cx: &mut Context<Self>) -> Div {
-        let mut view=stack().child(card().child(title("1　現金と基本配分")).child(muted("日付は YYYY-MM-DD。基本配分の合計を現金込みで100%にします。原資には「現金」または資産名を入力します。")).child(self.form.account.render(["現金残高（円）","残高・数量の確認日","保有状況の取得元","現金の基本配分（%）","上乗せの原資"])))
+        let account = card()
+.child(title("1　現金と基本配分"))
+.child(muted("日付は YYYY-MM-DD。基本配分の合計を現金込みで100%にします。原資には「現金」または資産名を入力します。"))
+.child(self.form.account.render(["現金残高（円）","残高・数量の確認日","保有状況の取得元","現金の基本配分（%）","上乗せの原資"]));
+        let mut view=stack().child(account)
  .child(title("2　資産と下落時のルール")).child(muted("例　10=2, 20=5 は10%下落で2ポイント、20%下落で合計5ポイント追加。上乗せしない資産と原資は空欄。指数は現在値と最高値を同じ尺度の整数で入力します。"));
         for (n, f) in self.form.assets.iter().enumerate() {
             view = view.child(
@@ -131,7 +137,11 @@ impl Dashboard {
                     ])),
             )
         }
-        view=view.child(line().child(button("＋ 資産を追加",cx,|s,cx|{s.form.add_asset(cx);Ok(())}))).child(title("3　商品と保有数量")).child(muted("所属資産には上の資産名を入力します。1万口あたりの基準価額なら基準口数は10000です。"));
+        let add = button("＋ 資産を追加", cx, |s, cx| {
+            s.form.add_asset(cx);
+            Ok(())
+        });
+        view=view.child(line().child(add)).child(title("3　商品と保有数量")).child(muted("所属資産には上の資産名を入力します。1万口あたりの基準価額なら基準口数は10000です。"));
         for (n, f) in self.form.products.iter().enumerate() {
             view = view.child(
                 card()
@@ -193,27 +203,34 @@ fn detail(i: &Input, r: &Report) -> Div {
                 }
             )),
     );
-    let widths = [162., 145., 86., 86., 86., 145., 194.];
+    let widths = if r.total >= 100_000_000_000 {
+        [162., 210., 86., 86., 86., 210., 274.]
+    } else {
+        [162., 145., 86., 86., 86., 145., 194.]
+    };
     let cells = |values: [String; 7], head: bool| {
-        line().gap_1().children(
-            values
-                .into_iter()
-                .zip(widths)
-                .enumerate()
-                .map(|(n, (v, w))| {
-                    div()
-                        .w(px(w))
-                        .text_color(rgb(if head {
-                            0x526971
-                        } else if n == 6 {
-                            0x096e63
-                        } else {
-                            0x17323a
-                        }))
-                        .when(n != 0, |d| d.text_right())
-                        .child(v)
-                }),
-        )
+        line()
+            .min_w(px(widths.iter().sum::<f32>() + 24.))
+            .gap_1()
+            .children(
+                values
+                    .into_iter()
+                    .zip(widths)
+                    .enumerate()
+                    .map(|(n, (v, w))| {
+                        div()
+                            .w(px(w))
+                            .text_color(rgb(if head {
+                                0x526971
+                            } else if n == 6 {
+                                0x096e63
+                            } else {
+                                0x17323a
+                            }))
+                            .when(n != 0, |d| d.text_right())
+                            .child(v)
+                    }),
+            )
     };
     let mut table = card().child(cells(
         [
@@ -328,6 +345,7 @@ impl Render for Dashboard {
             "Alloc Tilt"
         }));
         let (key, body) = match &self.page {
+            Page::Unavailable => (5, card().child(title("履歴を読み込めません")).child("データを保護するため編集を停止しました。保存先を確認し、破損時はバックアップからフォルダ全体を復元してください。").child(line().child(button("再読み込み",cx,|s,cx|s.reload(cx))))),
             Page::Start => {
                 let mut start = card()
                     .p_8()
@@ -379,7 +397,7 @@ impl Render for Dashboard {
                 nav = nav
                     .child(button("履歴に保存", cx, |s, cx| {
                         if let Page::Preview(i, _) = &s.page {
-                            Store::open(s.demo)?.save(s.history.len(), *i.clone())?;
+                            Store::open(s.demo)?.save(s.history.last(), *i.clone())?;
                             s.reload(cx)?
                         }
                         Ok(())

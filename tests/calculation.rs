@@ -41,7 +41,13 @@ fn reject_invalid_inputs() {
     for change in [
         (|i: &mut Input| i.data.markets[0].price = 10001) as fn(&mut Input),
         |i| i.data.markets[0].ath = 0,
+        |i| i.plan.assets.swap(0, 1),
         |i| i.data.markets[0].ath_date = "2099-01-01".into(),
+        |i| i.data.date = format!("+{}", today()),
+        |i| i.data.holdings[0].date = format!("+{}", today()),
+        |i| i.data.markets[0].date = format!("+{}", today()),
+        |i| i.data.markets[0].ath_date = "-0001-01-01".into(),
+        |i| i.data.markets[0].ath_date = "0000-01-01".into(),
         |i| i.data.holdings[0].date = (today() - time::Duration::days(8)).to_string(),
         |i| i.data.source.clear(),
         |i| i.plan.products[0].unit = 0,
@@ -62,4 +68,73 @@ fn reject_invalid_inputs() {
         change(&mut i);
         assert!(i.calculate(today()).is_err())
     }
+}
+
+#[test]
+fn non_cash_funding_and_multiple_products() {
+    let mut i = sample();
+    i.plan.funding = "森の債券".into();
+    i.plan.assets[2].steps.clear();
+    let mut p = i.plan.products[0].clone();
+    p.name = "追加分".into();
+    p.unit = 1;
+    let mut h = i.data.holdings[0].clone();
+    h.product = p.name.clone();
+    h.quantity = 10;
+    h.nav = 10000;
+    i.plan.products.push(p);
+    i.data.holdings.push(h);
+    let r = i.calculate(today()).unwrap();
+    assert_eq!(r.total, 1100000);
+    assert_eq!(
+        r.rows.iter().map(|v| v.trade).collect::<Vec<_>>(),
+        [20000, 60000, -80000]
+    );
+    assert_eq!(
+        r.rows.iter().map(|v| v.target_bp).collect::<Vec<_>>(),
+        [2000, 6000, 2000]
+    );
+}
+
+#[test]
+fn quote_age_and_rounding_ties() {
+    let mut i = sample();
+    i.data.markets[0].date = (today() - time::Duration::days(7)).to_string();
+    i.data.markets[0].price = 10000;
+    i.data.cash = 1;
+    i.data.holdings.iter_mut().for_each(|h| h.quantity = 0);
+    i.plan.assets[0].base_bp = 5000;
+    i.plan.assets[2].base_bp = 0;
+    let r = i.calculate(today()).unwrap();
+    assert_eq!(r.rows[0].target, 1);
+    assert!(i.calculate(today() + time::Duration::days(1)).is_err());
+    i.data.markets[0].date = (today() + time::Duration::days(1)).to_string();
+    assert!(i.calculate(today()).is_err());
+}
+#[test]
+fn ath_date_is_first_record() {
+    let mut i = sample();
+    let old = i.data.markets[0].ath_date.clone();
+    i.data.markets[0].price = 11000;
+    i.data.markets[0].ath = 11000;
+    i.data.markets[0].ath_date = today().to_string();
+    let prev = Entry {
+        snapshot: Snapshot {
+            version: 1,
+            revision: 1,
+            previous: String::new(),
+            saved_at: 0,
+            as_of: today().to_string(),
+            report: i.calculate(today()).unwrap(),
+            input: i.clone(),
+        },
+        checksum: String::new(),
+    };
+    i.data.markets[0].ath_date = old;
+    i.data.markets[0].price = 7800;
+    assert!(i.check_update(Some(&prev)).is_err());
+    i.data.markets[0].price = 12000;
+    i.data.markets[0].ath = 12000;
+    i.data.markets[0].ath_date = today().to_string();
+    assert!(i.check_update(Some(&prev)).is_ok());
 }

@@ -63,3 +63,142 @@ fn workflow() {
     run("--demo init", &none, false);
     assert_eq!(std::fs::read_to_string(path).unwrap(), broken.to_string());
 }
+
+#[test]
+fn cannot_redirect_or_expose_inputs() {
+    let home = tempfile::tempdir().unwrap();
+    let base = home.path().join("Library/Application Support/Alloc Tilt");
+    std::fs::create_dir_all(base.join("portfolio")).unwrap();
+    std::os::unix::fs::symlink(base.join("portfolio"), base.join("demo")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+        .env("HOME", home.path())
+        .args(["--demo", "init"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        std::fs::read_dir(base.join("portfolio")).unwrap().count(),
+        0
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+        .env("HOME", home.path())
+        .arg("calculate")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"private-value":1}"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("private-value"));
+}
+#[test]
+fn concurrent_writes() {
+    let home = tempfile::tempdir().unwrap();
+    let run = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"));
+        cmd.env("HOME", home.path())
+            .arg("--demo")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    };
+    assert!(run().arg("init").output().unwrap().status.success());
+    let update = run().arg("template").output().unwrap().stdout;
+    let writers: Vec<_> = (0..4)
+        .map(|_| {
+            let mut child = run().arg("import").stdin(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(&update).unwrap();
+            child
+        })
+        .collect();
+    assert_eq!(
+        writers
+            .into_iter()
+            .map(|c| c.wait_with_output().unwrap())
+            .filter(|o| o.status.success())
+            .count(),
+        1
+    );
+    let records: Value =
+        serde_json::from_slice(&run().arg("history").output().unwrap().stdout).unwrap();
+    assert_eq!(records.as_array().unwrap().len(), 2);
+    assert_eq!(
+        std::fs::read_dir(
+            home.path()
+                .join("Library/Application Support/Alloc Tilt/demo")
+        )
+        .unwrap()
+        .count(),
+        2
+    );
+}
+
+#[test]
+fn closed_output_reports_committed_update() {
+    let home = tempfile::tempdir().unwrap();
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"));
+    cli.env("HOME", home.path()).arg("--demo");
+    let output = cli.arg("init").output().unwrap();
+    let entry: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let update = json!({"demo":true,"revision":1,"checksum":entry["checksum"],"data":entry["snapshot"]["input"]["data"]});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+        .env("HOME", home.path())
+        .args(["--demo", "import"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(update.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stderr).unwrap()["saved"],
+        true
+    );
+    assert!(
+        home.path()
+            .join("Library/Application Support/Alloc Tilt/demo/000000000002.json")
+            .is_file()
+    );
+}
+
+#[test]
+fn validate_and_import_check_head_after_stdin() {
+    let home = tempfile::tempdir().unwrap();
+    let run = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"));
+        cmd.env("HOME", home.path())
+            .arg("--demo")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    };
+    assert!(run().arg("init").output().unwrap().status.success());
+    for cmd in ["validate", "import"] {
+        let data = run().arg("template").output().unwrap().stdout;
+        let mut pending = run().arg(cmd).stdin(Stdio::piped()).spawn().unwrap();
+        let mut stdin = pending.stdin.take().unwrap();
+        stdin.write_all(&data[..data.len() - 2]).unwrap();
+        let mut newer = run().arg("import").stdin(Stdio::piped()).spawn().unwrap();
+        newer.stdin.take().unwrap().write_all(&data).unwrap();
+        assert!(newer.wait_with_output().unwrap().status.success());
+        stdin.write_all(&data[data.len() - 2..]).unwrap();
+        drop(stdin);
+        let out = pending.wait_with_output().unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("古い版"));
+    }
+}

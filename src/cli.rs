@@ -17,9 +17,14 @@ pub fn run(args: &[String], demo: bool) -> Result<Value> {
         }
         _ => {}
     }
+    // Do not take a snapshot until the producer has finished writing stdin.
+    let pending: Option<Update> = match args.as_slice() {
+        ["validate" | "import"] => Some(serde_json::from_reader(std::io::stdin().lock())?),
+        _ => None,
+    };
     let store = Store::open(demo)?;
     if args == ["init"] && demo {
-        return Ok(json!(store.save(0, sample())?));
+        return Ok(json!(store.save(None, sample())?));
     }
     let history = store.load()?;
     if args == ["history"] {
@@ -42,7 +47,7 @@ pub fn run(args: &[String], demo: bool) -> Result<Value> {
                 .context("履歴がありません")?
         )),
         ["validate" | "import"] => {
-            let update: Update = serde_json::from_reader(std::io::stdin().lock())?;
+            let update = pending.context("更新データが必要です")?;
             ensure!(
                 update.revision == s.revision
                     && update.demo == demo
@@ -57,9 +62,23 @@ pub fn run(args: &[String], demo: bool) -> Result<Value> {
             if args == ["validate"] {
                 Ok(json!(input.calculate(today())?))
             } else {
-                Ok(json!(store.save(s.revision, input)?))
+                Ok(json!(store.save(Some(last), input)?))
             }
         }
         _ => bail!("コマンドを確認してください。--help で一覧を表示します"),
+    }
+}
+
+pub fn public_error(e: &anyhow::Error) -> String {
+    if let Some(err) = e.downcast_ref::<serde_json::Error>() {
+        format!(
+            "JSON の項目、型または構文を確認してください（{} 行 {} 列）",
+            err.line(),
+            err.column()
+        )
+    } else if e.downcast_ref::<std::io::Error>().is_some() {
+        "入出力に失敗しました。保存先と権限を確認してください".into()
+    } else {
+        format!("{e:#}")
     }
 }
