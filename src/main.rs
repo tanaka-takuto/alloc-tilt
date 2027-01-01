@@ -6,7 +6,18 @@ mod ui;
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 
 fn main() -> std::process::ExitCode {
-    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let Ok(mut args) = std::env::args_os()
+        .skip(1)
+        .map(|v| v.into_string())
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{}",
+            serde_json::json!({"error":"引数には UTF-8 の文字列を指定してください"})
+        );
+        return std::process::ExitCode::FAILURE;
+    };
     let demo = args.first().is_some_and(|a| a == "--demo");
     if demo {
         args.remove(0);

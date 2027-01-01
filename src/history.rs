@@ -1,6 +1,13 @@
 use super::*;
+use rustix::fs::{
+    AtFlags, Dir, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with, unlinkat,
+};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, os::unix::fs::DirBuilderExt, path::PathBuf};
+use std::{fs::File, io::Write, os::unix::fs::MetadataExt, path::PathBuf};
+const READ: OFlags = OFlags::RDONLY
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK);
 
 record!(Snapshot {
     version: u32,
@@ -29,51 +36,98 @@ fn digest(s: &Snapshot) -> Result<String> {
     ))
 }
 
-pub struct Store(PathBuf);
+// Resolve every child relative to the opened directory, even if its path moves.
+pub struct Store(PathBuf, File);
+struct ReadSet(Vec<(String, std::fs::Metadata)>);
+impl ReadSet {
+    fn verify(&self, store: &Store) -> Result<()> {
+        for (name, old) in &self.0 {
+            let current =
+                File::from(openat(&store.1, name.as_str(), READ, Mode::empty())?).metadata()?;
+            ensure!(
+                current.is_file()
+                    && current.nlink() == 1
+                    && current.ino() == old.ino()
+                    && current.dev() == old.dev()
+                    && current.ctime() == old.ctime()
+                    && current.ctime_nsec() == old.ctime_nsec(),
+                "履歴が差し替えられました。再読み込みしてください"
+            );
+        }
+        store.check_location()
+    }
+}
 impl Store {
     pub fn open(demo: bool) -> Result<Self> {
         let home = PathBuf::from(std::env::var_os("HOME").context("HOME が未設定です")?);
         ensure!(home.is_absolute(), "HOME は絶対パスで指定してください");
         let home = home.canonicalize()?;
-        let path = home
-            .join("Library/Application Support/Alloc Tilt")
-            .join(if demo { "demo" } else { "portfolio" });
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&path)?;
+        let mut path = home;
+        let mut dir = File::open(&path)?;
+        for name in [
+            "Library",
+            "Application Support",
+            "Alloc Tilt",
+            if demo { "demo" } else { "portfolio" },
+        ] {
+            path.push(name);
+            if let Err(e) = mkdirat(&dir, name, Mode::RWXU)
+                && e != rustix::io::Errno::EXIST
+            {
+                return Err(e.into());
+            }
+            dir = openat(&dir, name, READ | OFlags::DIRECTORY, Mode::empty())
+                .context("履歴フォルダが開けません。シンボリックリンクは使用できません")?
+                .into();
+        }
+        let store = Self(path, dir);
+        store.check_location()?;
+        Ok(store)
+    }
+    fn check_location(&self) -> Result<()> {
+        let meta = self.0.symlink_metadata()?;
+        let opened = self.1.metadata()?;
         ensure!(
-            path.canonicalize()? == path,
-            "保存先にシンボリックリンクがあります。通常とデモは別フォルダにしてください"
+            self.0.canonicalize()? == self.0
+                && meta.ino() == opened.ino()
+                && meta.dev() == opened.dev(),
+            "履歴の保存先が変更されました。再読み込みしてください"
         );
         ensure!(
-            !path.ancestors().any(|p| p.join(".git").exists()),
+            !self.0.ancestors().any(|p| p.join(".git").exists()),
             "Git 管理下には保存できません"
         );
-        Ok(Self(path))
+        Ok(())
     }
     pub fn load(&self) -> Result<Vec<Entry>> {
+        Ok(self.read_history()?.0)
+    }
+    fn read_history(&self) -> Result<(Vec<Entry>, ReadSet)> {
+        let mut read = ReadSet(vec![]);
         let mut paths = vec![];
-        for f in fs::read_dir(&self.0)? {
-            let f = f?;
-            if f.file_name().to_string_lossy().starts_with('.') {
-                continue;
+        self.check_location()?;
+        for item in Dir::read_from(&self.1)? {
+            let item = item?;
+            let name = item.file_name().to_str()?;
+            if !name.starts_with('.') {
+                paths.push(name.to_owned())
             }
-            ensure!(
-                f.file_type()?.is_file(),
-                "履歴フォルダに不明な項目があります"
-            );
-            paths.push(f.path());
         }
         paths.sort();
         let mut history: Vec<Entry> = vec![];
         for (n, p) in paths.iter().enumerate() {
             let revision = n + 1;
             ensure!(
-                p == &self.0.join(format!("{revision:012}.json")),
+                p == &format!("{revision:012}.json"),
                 "履歴 {revision} の欠落またはファイル名異常です"
             );
-            let entry: Entry = serde_json::from_slice(&fs::read(p)?)
+            let file = File::from(openat(&self.1, p.as_str(), READ, Mode::empty())?);
+            let meta = file.metadata()?;
+            ensure!(
+                meta.is_file() && meta.nlink() == 1,
+                "履歴に通常ファイル以外の項目があります"
+            );
+            let entry: Entry = serde_json::from_reader(std::io::BufReader::new(file))
                 .with_context(|| format!("履歴 {revision} を読み込めません"))?;
             let s = &entry.snapshot;
             ensure!(
@@ -84,12 +138,14 @@ impl Store {
                     && s.input.calculate(parse(&s.as_of)?)? == s.report,
                 "履歴 {revision} の整合性を確認できません"
             );
+            read.0.push((p.clone(), meta));
             history.push(entry);
         }
-        Ok(history)
+        read.verify(self)?;
+        Ok((history, read))
     }
     pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
-        let history = self.load()?;
+        let (history, read) = self.read_history()?;
         ensure!(
             history.last().map(|e| &e.checksum) == expected.map(|e| &e.checksum),
             "履歴が変更されました。再読み込みしてください"
@@ -112,13 +168,38 @@ impl Store {
             checksum: digest(&snapshot)?,
             snapshot,
         };
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
-        tmp.write_all(&serde_json::to_vec_pretty(&entry)?)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist_noclobber(self.0.join(format!("{:012}.json", entry.snapshot.revision)))
-            .map_err(|e| e.error)
+        self.check_location()?;
+        let name = format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            OffsetDateTime::now_utc().unix_timestamp_nanos()
+        );
+        let mut tmp = File::from(openat(
+            &self.1,
+            name.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        let result = (|| -> Result<()> {
+            tmp.write_all(&serde_json::to_vec_pretty(&entry)?)?;
+            tmp.sync_all()?;
+            read.verify(self)?;
+            renameat_with(
+                &self.1,
+                name.as_str(),
+                &self.1,
+                format!("{:012}.json", entry.snapshot.revision),
+                RenameFlags::NOREPLACE,
+            )
             .context("履歴を追加できません。再読み込みしてください")?;
-        fs::File::open(&self.0)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = unlinkat(&self.1, name.as_str(), AtFlags::empty());
+        }
+        result?;
+        self.1.sync_all()?;
+        self.check_location()?;
         Ok(entry)
     }
 }
@@ -131,8 +212,14 @@ impl Input {
             self.data.date >= old.data.date,
             "保有日が前回より古くなっています"
         );
+        let holdings: std::collections::HashMap<_, _> = old
+            .data
+            .holdings
+            .iter()
+            .map(|h| (name_key(&h.product), h))
+            .collect();
         for h in &self.data.holdings {
-            if let Some(prev) = old.data.holdings.iter().find(|v| v.product == h.product) {
+            if let Some(prev) = holdings.get(&name_key(&h.product)) {
                 ensure!(
                     h.date >= prev.date,
                     "基準価額の日付が前回より古くなっています"
@@ -140,13 +227,15 @@ impl Input {
             }
         }
         for a in &self.plan.assets {
+            let key = name_key(&a.name);
+            let index = name_key(&a.index);
             if old
                 .plan
                 .assets
                 .iter()
-                .any(|b| b.name == a.name && b.index == a.index)
+                .any(|b| name_key(&b.name) == key && name_key(&b.index) == index)
                 && let Some(m) = self.data.markets.iter().find(|m| m.asset == a.name)
-                && let Some(prev) = old.data.markets.iter().find(|m| m.asset == a.name)
+                && let Some(prev) = old.data.markets.iter().find(|m| name_key(&m.asset) == key)
             {
                 ensure!(
                     m.date >= prev.date
@@ -155,7 +244,9 @@ impl Input {
                         } else {
                             m.ath > prev.ath
                                 && (m.ath_date > prev.date
-                                    || m.ath_date == m.date && m.date == prev.date)
+                                    || m.ath_date == m.date
+                                        && m.date == prev.date
+                                        && m.date == today().to_string())
                         },
                     "指数の日付・最高値が前回と矛盾しています"
                 );
@@ -171,7 +262,10 @@ mod tests {
     #[test]
     fn same_revision_replaced() {
         let home = tempfile::tempdir().unwrap();
-        let store = Store(home.path().to_owned());
+        let store = Store(
+            home.path().canonicalize().unwrap(),
+            File::open(home.path()).unwrap(),
+        );
         let original = store.save(None, sample()).unwrap();
         let p = home.path().join("000000000001.json");
         std::fs::rename(&p, home.path().join(".backup")).unwrap();
@@ -180,5 +274,72 @@ mod tests {
         store.save(None, other).unwrap();
         assert!(store.save(Some(&original), sample()).is_err());
         assert_eq!(store.load().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod replacement {
+    use super::*;
+    #[test]
+    fn reject_changed_files_and_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().canonicalize().unwrap().join("demo");
+        std::fs::create_dir(&path).unwrap();
+        let store = Store(path.clone(), File::open(&path).unwrap());
+        let first = store.save(None, sample()).unwrap();
+        let (_, read) = store.read_history().unwrap();
+        let p = path.join("000000000001.json");
+        let backup = path.join(".backup");
+        std::fs::rename(&p, &backup).unwrap();
+        std::fs::copy(&backup, &p).unwrap();
+        assert!(read.verify(&store).is_err());
+        std::fs::rename(&path, home.path().join("old")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(store.load().is_err());
+        assert!(store.save(Some(&first), sample()).is_err());
+        assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
+    }
+    #[test]
+    fn same_normalized_identity_keeps_history_checks() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store(
+            home.path().canonicalize().unwrap(),
+            File::open(home.path()).unwrap(),
+        );
+        let mut input = sample();
+        let rename = |i: &mut Input, n: &str| {
+            i.plan.assets[1].name = n.into();
+            i.plan.assets[1].index = n.into();
+            i.data.markets[0].asset = n.into();
+            i.plan.products[0].asset = n.into();
+            i.data.holdings[0].product = n.into();
+            i.plan.products[0].name = n.into();
+        };
+        rename(&mut input, "ガ");
+        let first = store.save(None, input.clone()).unwrap();
+        rename(&mut input, "カ\u{3099}");
+        input.calculate(today()).unwrap();
+        input.check_update(Some(&first)).unwrap();
+        input.data.markets[0].ath = 8000;
+        assert!(input.check_update(Some(&first)).is_err());
+        input.data.markets[0].ath = 10000;
+        input.data.holdings[0].date = (today() - time::Duration::days(1)).to_string();
+        assert!(input.check_update(Some(&first)).is_err());
+    }
+    #[test]
+    fn no_retroactive_high_on_prior_quote_day() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store(
+            home.path().canonicalize().unwrap(),
+            File::open(home.path()).unwrap(),
+        );
+        let mut input = sample();
+        input.data.markets[0].date = (today() - time::Duration::days(1)).to_string();
+        let first = store.save(None, input.clone()).unwrap();
+        let m = &mut input.data.markets[0];
+        m.ath = 11000;
+        m.price = 11000;
+        m.ath_date = m.date.clone();
+        assert!(store.save(Some(&first), input).is_err());
     }
 }

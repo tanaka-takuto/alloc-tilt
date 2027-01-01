@@ -202,3 +202,14 @@ fn validate_and_import_check_head_after_stdin() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("古い版"));
     }
 }
+
+#[test]
+fn non_utf8_args_return_json() {
+    use std::os::unix::ffi::OsStrExt;
+    let out = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+        .arg(std::ffi::OsStr::from_bytes(&[0xff]))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].is_string());
+}

@@ -112,6 +112,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "icu_normalizer",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
