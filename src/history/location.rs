@@ -17,15 +17,11 @@ struct Location {
 pub struct Store {
     base: Directory,
     active: Directory,
-    demo: bool,
     generation: usize,
     location: Option<Location>,
 }
 const MARKER: &str = ".alloc-tilt";
-fn mode(demo: bool) -> &'static str {
-    if demo { "demo" } else { "portfolio" }
-}
-
+const PORTFOLIO: &str = "portfolio";
 impl Directory {
     fn existing(path: PathBuf) -> Result<Self> {
         ensure!(
@@ -82,12 +78,12 @@ impl Directory {
     }
 }
 impl Store {
-    pub fn open(demo: bool) -> Result<Self> {
-        Self::at(Directory::base()?, demo)
+    pub fn open() -> Result<Self> {
+        Self::at(Directory::base()?)
     }
-    fn settings(base: &Directory, demo: bool) -> Result<Vec<String>> {
+    fn settings(base: &Directory) -> Result<Vec<String>> {
         base.check_location()?;
-        let name = mode(demo);
+        let name = PORTFOLIO;
         let prefix = format!("{name}-location-");
         let mut files: Vec<_> = base
             .names()?
@@ -118,19 +114,17 @@ impl Store {
         }
         Ok(files)
     }
-    fn at(base: Directory, demo: bool) -> Result<Self> {
+    fn at(base: Directory) -> Result<Self> {
         base.1.lock()?;
-        let name = mode(demo);
-        let files = Self::settings(&base, demo)?;
+        let name = PORTFOLIO;
+        let files = Self::settings(&base)?;
         let generation = files.len();
         let (active, location) = if let Some(file) = files.last() {
             let bytes = base.read_setting(file)?;
             let loc: Location =
                 serde_json::from_slice(&bytes).context("保存先の設定が壊れています")?;
             ensure!(
-                loc.demo == demo
-                    && loc.generation == generation
-                    && loc.path.ends_with(Self::folder(demo)),
+                !loc.demo && loc.generation == generation && loc.path.ends_with(Self::folder()),
                 "保存先の種類が一致しません"
             );
             let dir = Directory::existing(loc.path.clone())
@@ -155,7 +149,6 @@ impl Store {
         let store = Self {
             base,
             active,
-            demo,
             generation,
             location,
         };
@@ -178,18 +171,14 @@ impl Store {
         }
         Ok(store)
     }
-    pub fn folder(demo: bool) -> &'static str {
-        if demo {
-            "Alloc Tilt Demo"
-        } else {
-            "Alloc Tilt Portfolio"
-        }
+    pub fn folder() -> &'static str {
+        "Alloc Tilt Portfolio"
     }
     pub fn path(&self) -> &Path {
         &self.active.0
     }
     fn verify_location(&self) -> Result<()> {
-        let files = Self::settings(&self.base, self.demo)?;
+        let files = Self::settings(&self.base)?;
         ensure!(
             files.len() == self.generation,
             "保存先が変わりました。再読み込みしてください"
@@ -237,7 +226,7 @@ impl Store {
             entries == expected,
             "履歴が変わりました。再読み込みしてください"
         );
-        let child = Self::folder(self.demo);
+        let child = Self::folder();
         mkdirat(&parent.1, child, Mode::RWXU)
             .context("専用フォルダを新規作成できません。既存名と権限を確認してください")?;
         parent.check_location()?;
@@ -245,7 +234,7 @@ impl Store {
         private_output(&dest.1)?;
         let generation = self.generation + 1;
         let bytes = serde_json::to_vec(&Location {
-            demo: self.demo,
+            demo: false,
             generation,
             path: dest.0.clone(),
             count: entries.len(),
@@ -267,14 +256,11 @@ impl Store {
             "移行内容が一致しません"
         );
         self.base
-            .publish(
-                &format!("{}-location-{generation:012}", mode(self.demo)),
-                &bytes,
-            )
+            .publish(&format!("{}-location-{generation:012}", PORTFOLIO), &bytes)
             .context("切替結果を確認できません。再読み込みしてください")?;
         self.base
             .publish(
-                &format!("{}-receipt-{generation:012}", mode(self.demo)),
+                &format!("{}-receipt-{generation:012}", PORTFOLIO),
                 b"committed",
             )
             .context("切替後の確認が必要です。再読み込みしてください")?;
@@ -292,35 +278,35 @@ fn switch_and_reopen() {
     let parent = temp.path().canonicalize().unwrap();
     let base = parent.join("base");
     std::fs::create_dir(&base).unwrap();
-    let open = |demo| Store::at(Directory::existing(base.clone()).unwrap(), demo);
-    let s = open(true).unwrap();
+    let open = || Store::at(Directory::existing(base.clone()).unwrap());
+    let s = open().unwrap();
     let e = s.save(None, sample()).unwrap();
     assert!(s.relocate(&parent, &[]).is_err());
-    let s = open(true).unwrap();
+    let s = open().unwrap();
     let old = s.path().to_owned();
     let path = s.relocate(&parent, std::slice::from_ref(&e)).unwrap();
-    assert!(open(false).unwrap().load().unwrap().is_empty());
-    let receipt = base.join("demo-receipt-000000000001");
+
+    let receipt = base.join("portfolio-receipt-000000000001");
     std::fs::rename(&receipt, base.join("interrupted")).unwrap();
-    let s = open(true).unwrap();
+    let s = open().unwrap();
     assert_eq!(std::fs::read(&receipt).unwrap(), b"committed");
     assert_eq!(s.path(), path);
     assert!(s.relocate(&parent, std::slice::from_ref(&e)).is_err());
-    let s = open(true).unwrap();
+    let s = open().unwrap();
     s.save(Some(&e), sample()).unwrap();
     drop(s);
-    assert_eq!(open(true).unwrap().load().unwrap().len(), 2);
+    assert_eq!(open().unwrap().load().unwrap().len(), 2);
     assert_eq!(Directory::existing(old).unwrap().load().unwrap(), [e]);
-    let config = base.join("demo-location-000000000001");
+    let config = base.join("portfolio-location-000000000001");
     let contents = std::fs::read(&config).unwrap();
     std::fs::rename(&config, base.join("missing")).unwrap();
-    assert!(open(true).is_err());
+    assert!(open().is_err());
     std::fs::write(&config, "bad").unwrap();
-    assert!(open(true).is_err());
+    assert!(open().is_err());
     std::fs::write(&config, contents).unwrap();
-    assert_eq!(open(true).unwrap().load().unwrap().len(), 2);
+    assert_eq!(open().unwrap().load().unwrap().len(), 2);
     std::fs::write(path.join(MARKER), "bad").unwrap();
-    assert!(open(true).is_err());
+    assert!(open().is_err());
 }
 
 #[test]
@@ -330,11 +316,11 @@ fn refuse_collisions_links_git_and_corrupt_source() {
     let parent = temp.path().canonicalize().unwrap();
     let base = parent.join("base");
     std::fs::create_dir(&base).unwrap();
-    let open = || Store::at(Directory::existing(base.clone()).unwrap(), false).unwrap();
+    let open = || Store::at(Directory::existing(base.clone()).unwrap()).unwrap();
     let old = open().path().to_owned();
     let e = open().save(None, sample()).unwrap();
     let switch = |p: &Path| open().relocate(p, std::slice::from_ref(&e));
-    let child = parent.join(Store::folder(false));
+    let child = parent.join(Store::folder());
     std::fs::write(&child, b"keep").unwrap();
     assert!(switch(&parent).is_err());
     assert_eq!(std::fs::read(&child).unwrap(), b"keep");
@@ -366,7 +352,7 @@ fn acl_inheritance_blocks_copy_and_append() {
     let share = |path: &Path| {
         assert!(Command::new("/bin/chmod").args(["+a","group:everyone allow list,search,read,readattr,readextattr,readsecurity,file_inherit,directory_inherit"]).arg(path).status().unwrap().success())
     };
-    let open = || Store::at(Directory::existing(base.clone()).unwrap(), true).unwrap();
+    let open = || Store::at(Directory::existing(base.clone()).unwrap()).unwrap();
     let first = open().save(None, sample()).unwrap();
     share(&shared);
     assert!(
@@ -375,7 +361,7 @@ fn acl_inheritance_blocks_copy_and_append() {
             .is_err()
     );
     assert!(
-        std::fs::read_dir(shared.join(Store::folder(true)))
+        std::fs::read_dir(shared.join(Store::folder()))
             .unwrap()
             .next()
             .is_none()

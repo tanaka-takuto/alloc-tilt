@@ -1,4 +1,5 @@
 use alloc_tilt::*;
+include!("support/fixtures.rs");
 #[test]
 fn cap_and_threshold() {
     let mut i = legacy_sample();

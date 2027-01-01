@@ -1,4 +1,6 @@
 use crate::field::{TextInput, field};
+#[cfg(test)]
+use crate::fixtures::sample;
 use alloc_tilt::*;
 use anyhow::{Context, Result, ensure};
 use gpui::{App, Div, Entity, Focusable, div, prelude::*, px, rgb};

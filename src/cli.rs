@@ -2,30 +2,27 @@ use alloc_tilt::*;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-pub fn run(args: &[String], demo: bool) -> Result<Value> {
+pub fn run(args: &[String]) -> Result<Value> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["sample"] => return Ok(json!(sample())),
         ["calculate"] => {
             let i: Input = serde_json::from_reader(std::io::stdin().lock())?;
             return Ok(json!(i.calculate(today())?));
         }
         ["--help"] => {
             return Ok(
-                json!({"commands":["[--demo] [--smoke-test]","sample","calculate < input","--demo init","show","template","validate < update","import < update","history","replay N"]}),
+                json!({"commands":["calculate < input","show","template","validate < update","import < update","history","replay N"]}),
             );
         }
-        _ => {}
+        ["show" | "template" | "history" | "validate" | "import"] | ["replay", _] => {}
+        _ => bail!("コマンドを確認してください。--help で一覧を表示します"),
     }
     // Do not take a snapshot until the producer has finished writing stdin.
     let pending: Option<Update> = match args.as_slice() {
         ["validate" | "import"] => Some(serde_json::from_reader(std::io::stdin().lock())?),
         _ => None,
     };
-    let store = Store::open(demo)?;
-    if args == ["init"] && demo {
-        return Ok(json!(store.save(None, sample())?));
-    }
+    let store = Store::open()?;
     let history = store.load()?;
     if args == ["history"] {
         return Ok(json!(history.iter().map(|e|json!({"revision":e.snapshot.revision,"as_of":e.snapshot.as_of,"total":e.snapshot.report.total})).collect::<Vec<_>>()));
@@ -35,7 +32,7 @@ pub fn run(args: &[String], demo: bool) -> Result<Value> {
     match args.as_slice() {
         ["show"] => Ok(json!({"entry":last,"stale":s.input.calculate(today()).is_err()})),
         ["template"] => Ok(json!(Update {
-            demo,
+            demo: false,
             checksum: last.checksum.clone(),
             revision: s.revision,
             data: s.input.data.clone()
@@ -49,9 +46,7 @@ pub fn run(args: &[String], demo: bool) -> Result<Value> {
         ["validate" | "import"] => {
             let update = pending.context("更新データが必要です")?;
             ensure!(
-                update.revision == s.revision
-                    && update.demo == demo
-                    && update.checksum == last.checksum,
+                update.revision == s.revision && !update.demo && update.checksum == last.checksum,
                 "古い版です。template を再取得してください"
             );
             let input = Input {

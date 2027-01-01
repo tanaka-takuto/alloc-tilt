@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::fixtures::sample;
 use crate::form::{Form, percent};
 use alloc_tilt::*;
 use anyhow::Result;
@@ -16,7 +18,6 @@ enum Page {
     Start,
 }
 pub struct Dashboard {
-    demo: bool,
     history: Vec<Entry>,
     form: Form,
     page: Page,
@@ -112,9 +113,8 @@ fn button(
         }))
 }
 impl Dashboard {
-    pub fn new(demo: bool, cx: &mut App) -> Self {
+    pub fn new(cx: &mut App) -> Self {
         let mut this = Self {
-            demo,
             history: vec![],
             form: Form::new(None, cx),
             page: Page::Start,
@@ -128,12 +128,8 @@ impl Dashboard {
         this
     }
     fn reload(&mut self, cx: &mut App) -> Result<()> {
-        self.switch(self.demo, cx)
-    }
-    fn switch(&mut self, demo: bool, cx: &mut App) -> Result<()> {
-        let store = Store::open(demo)?;
+        let store = Store::open()?;
         let history = store.load()?;
-        self.demo = demo;
         self.history = history;
         self.form = Form::new(self.history.last().map(|e| &e.snapshot.input), cx);
         self.state = Session {
@@ -145,7 +141,7 @@ impl Dashboard {
         Ok(())
     }
     fn current_store(&self) -> Result<Store> {
-        let store = Store::open(self.demo)?;
+        let store = Store::open()?;
         anyhow::ensure!(
             store.path() == self.state.path,
             "保存先が変更されました。再読み込みしてください"
@@ -715,7 +711,7 @@ fn bar(bp: u64, color: u32) -> Div {
 impl Dashboard {
     // Refresh the read-only views independently of the revision a draft was based on.
     fn refresh_records(&mut self, cx: &mut App) -> Result<()> {
-        let store = Store::open(self.demo)?;
+        let store = Store::open()?;
         let history = store.load()?;
         self.apply_records(store.path().to_owned(), history, cx);
         Ok(())
@@ -879,7 +875,7 @@ impl Dashboard {
         if let Some(path) = &self.state.pending {
             view = view
                 .child(muted("新規作成するフォルダ"))
-                .child(path.join(Store::folder(self.demo)).display().to_string())
+                .child(path.join(Store::folder()).display().to_string())
                 .child(muted("この場所に専用フォルダを新規作成します。既存のフォルダは使えません。"))
                 .pt_6()
                 .child(
@@ -894,7 +890,7 @@ impl Dashboard {
                             };
                             let result=s.current_store()?.relocate(&path,&s.history);
                             // Publication can succeed even if the final sync fails.
-                            let store=Store::open(s.demo)?;
+                            let store=Store::open()?;
                             if result.is_err() && s.state.path!=store.path(){
                                 s.state.path=store.path().to_owned();
                                 anyhow::bail!("保存先が変わりました。保存前に履歴と現在のフォルダを確認してください");
@@ -1038,7 +1034,7 @@ impl Render for Dashboard {
                 (5, panel)
             }
             Page::Start | Page::Rebalance | Page::History if self.history.is_empty() => {
-                let mut start = card()
+                let start = card()
                     .p_6()
                     .child(title("保存済みの記録はありません"))
                     .child(muted(
@@ -1054,17 +1050,6 @@ impl Render for Dashboard {
                     )));
                 if !dirty {
                     nav = nav.child(button("再読み込み", cx, |s, cx| s.reload(cx)));
-                    start = start.child(line().child(if self.demo {
-                        button("架空の設定を試す", cx, |s, cx| {
-                            s.form = Form::new(Some(&sample()), cx);
-                            s.navigate(1, cx);
-                            Ok(())
-                        })
-                        .into_any_element()
-                    } else {
-                        button("架空データで試す", cx, |s, cx| s.switch(true, cx))
-                            .into_any_element()
-                    }));
                 }
                 (0, start)
             }
@@ -1206,18 +1191,7 @@ impl Render for Dashboard {
                     .font_weight(gpui::FontWeight::BOLD)
                     .child("Alloc Tilt"),
             )
-            .child(
-                div()
-                    .px_3()
-                    .pb_3()
-                    .text_sm()
-                    .text_color(rgb(0x8be5d4))
-                    .child(if self.demo {
-                        "架空データ"
-                    } else {
-                        "通常モード"
-                    }),
-            );
+            .pb_3();
         if active != 7 {
             for (n, label) in LABELS.iter().take(6).enumerate() {
                 let label = *label;
@@ -1253,11 +1227,6 @@ impl Render for Dashboard {
                         })),
                 );
             }
-        }
-        if self.demo && (!dirty || active == 7) {
-            side = side.child(button("通常モードへ", cx, |s, cx| {
-                s.switch(false, cx)
-            }));
         }
         div()
             .size_full()
@@ -1341,7 +1310,6 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         crate::field::bind(cx);
         Dashboard {
-            demo: true,
             history: vec![],
             form: Form::new(None, cx),
             page: Page::Start,
@@ -1367,7 +1335,14 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     click(cx, "リバランス");
     assert!(cx.debug_bounds("アセットアロケーション設定へ").is_some());
-    click(cx, "架空の設定を試す");
+    click(cx, "アセットアロケーション設定へ");
+    view.update(cx, |s, cx| {
+        assert!(matches!(s.page, Page::Edit));
+        assert!(s.form.account.text(0, cx).is_empty());
+        s.form = Form::new(Some(&sample()), cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
     click(cx, "保有資産");
     click(cx, "商品 1 の所属を選択");
     click(cx, "資産 1　海の株式");
@@ -1454,7 +1429,6 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
 fn sensitivity_drag(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, MouseButton::Left, size};
     let (view, cx) = cx.add_window_view(|_, cx| Dashboard {
-        demo: true,
         history: vec![],
         form: Form::new(Some(&sample()), cx),
         page: Page::Edit,
@@ -1512,7 +1486,6 @@ fn refresh_keeps_draft_but_never_rebases_it(cx: &mut gpui::TestAppContext) {
         let form = Form::new(Some(&sample()), cx);
         let original = form.values(cx);
         let mut s = Dashboard {
-            demo: true,
             history: vec![entry(1, 200000)],
             form,
             page: Page::Edit,
@@ -1553,7 +1526,6 @@ fn calculate_and_save_never_overlap(cx: &mut gpui::TestAppContext) {
         let form = Form::new(Some(&sample()), cx);
         let original = form.values(cx);
         Dashboard {
-            demo: false,
             history: vec![],
             form,
             page: Page::Holdings,

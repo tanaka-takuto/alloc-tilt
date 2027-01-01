@@ -1,3 +1,31 @@
+use alloc_tilt::*;
+use sha2::{Digest, Sha256};
+include!("support/fixtures.rs");
+
+fn seed(home: &tempfile::TempDir) -> serde_json::Value {
+    let input = sample();
+    let snapshot = Snapshot {
+        version: input.plan.version(),
+        revision: 1,
+        previous: String::new(),
+        as_of: today().to_string(),
+        saved_at: 0,
+        report: input.calculate(today()).unwrap(),
+        input,
+    };
+    let checksum = format!(
+        "{:02x?}",
+        Sha256::digest(serde_json::to_vec(&snapshot).unwrap()).as_slice()
+    );
+    let entry = Entry { snapshot, checksum };
+    let folder = home
+        .path()
+        .join("Library/Application Support/Alloc Tilt/portfolio");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = std::fs::File::create_new(folder.join("000000000001.json")).unwrap();
+    serde_json::to_writer(file, &entry).unwrap();
+    json!(entry)
+}
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -33,18 +61,20 @@ fn workflow() {
         serde_json::from_slice::<Value>(if success { &o.stdout } else { &o.stderr }).unwrap()
     };
     let none = Value::Null;
-    let sample = run("sample", &none, true);
-    let r = run("calculate", &sample, true);
-    let first = run("--demo init", &none, true);
-    assert_eq!(first["snapshot"]["report"], r);
-    run("--demo init", &none, false);
     assert_eq!(run("history", &none, true), json!([]));
-    let mut update = run("--demo template", &none, true);
+    let first = seed(&home);
+    let sample = first["snapshot"]["input"].clone();
+    let r = run("calculate", &sample, true);
+    assert_eq!(first["snapshot"]["report"], r);
+    let mut update = run("template", &none, true);
+    let mut foreign = update.clone();
+    foreign["demo"] = json!(true);
+    run("import", &foreign, false);
     let data = &update["data"];
     let holding = &data["holdings"][0];
     let market = &data["markets"][0];
     for (path, array) in [
-        ("", json!([true, update["checksum"], 1, data])),
+        ("", json!([false, update["checksum"], 1, data])),
         (
             "/data",
             json!([
@@ -80,10 +110,10 @@ fn workflow() {
     ] {
         let mut positional = update.clone();
         *positional.pointer_mut(path).unwrap() = array;
-        run("--demo validate", &positional, false);
-        run("--demo import", &positional, false);
+        run("validate", &positional, false);
+        run("import", &positional, false);
     }
-    assert_eq!(run("--demo template", &none, true), update);
+    assert_eq!(run("template", &none, true), update);
     let mut invalid = sample.clone();
     invalid["data"]["date"] = json!("2027-02-29");
     let error = run("calculate", &invalid, false);
@@ -94,26 +124,26 @@ fn workflow() {
             .ends_with("YYYY-MM-DD で入力してください")
     );
     update["plan"] = sample["plan"].clone();
-    run("--demo import", &update, false);
+    run("import", &update, false);
     update.as_object_mut().unwrap().remove("plan");
     update["data"]["markets"][0]["ath"] = json!(9000);
-    run("--demo validate", &update, false);
+    run("validate", &update, false);
     update["data"]["markets"][0]["ath"] = json!(10000);
     update["data"]["cash"] = json!(10);
-    let preview = run("--demo validate", &update, true);
-    let second = run("--demo import", &update, true);
+    let preview = run("validate", &update, true);
+    let second = run("import", &update, true);
     assert_eq!(second["snapshot"]["report"], preview);
-    run("--demo import", &update, false);
-    assert_eq!(run("--demo show", &none, true)["entry"], second);
-    assert_eq!(run("--demo replay 1", &none, true), first);
+    run("import", &update, false);
+    assert_eq!(run("show", &none, true)["entry"], second);
+    assert_eq!(run("replay 1", &none, true), first);
     let path = home
         .path()
-        .join("Library/Application Support/Alloc Tilt/demo/000000000001.json");
+        .join("Library/Application Support/Alloc Tilt/portfolio/000000000001.json");
     let mut broken = first;
     broken["snapshot"]["input"]["data"]["source"] = json!("changed");
     std::fs::write(&path, broken.to_string()).unwrap();
-    run("--demo show", &none, false);
-    run("--demo init", &none, false);
+    run("show", &none, false);
+    run("template", &none, false);
     assert_eq!(std::fs::read_to_string(path).unwrap(), broken.to_string());
 }
 
@@ -121,18 +151,15 @@ fn workflow() {
 fn cannot_redirect_or_expose_inputs() {
     let home = tempfile::tempdir().unwrap();
     let base = home.path().join("Library/Application Support/Alloc Tilt");
-    std::fs::create_dir_all(base.join("portfolio")).unwrap();
-    std::os::unix::fs::symlink(base.join("portfolio"), base.join("demo")).unwrap();
+    std::fs::create_dir_all(base.join("target")).unwrap();
+    std::os::unix::fs::symlink(base.join("target"), base.join("portfolio")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
         .env("HOME", home.path())
-        .args(["--demo", "init"])
+        .arg("history")
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert_eq!(
-        std::fs::read_dir(base.join("portfolio")).unwrap().count(),
-        0
-    );
+    assert_eq!(std::fs::read_dir(base.join("target")).unwrap().count(), 0);
     let mut child = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
         .env("HOME", home.path())
         .arg("calculate")
@@ -156,12 +183,11 @@ fn concurrent_writes() {
     let run = || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"));
         cmd.env("HOME", home.path())
-            .arg("--demo")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd
     };
-    assert!(run().arg("init").output().unwrap().status.success());
+    seed(&home);
     let update = run().arg("template").output().unwrap().stdout;
     let writers: Vec<_> = (0..4)
         .map(|_| {
@@ -184,7 +210,7 @@ fn concurrent_writes() {
     assert_eq!(
         std::fs::read_dir(
             home.path()
-                .join("Library/Application Support/Alloc Tilt/demo")
+                .join("Library/Application Support/Alloc Tilt/portfolio")
         )
         .unwrap()
         .count(),
@@ -195,14 +221,11 @@ fn concurrent_writes() {
 #[test]
 fn closed_output_reports_committed_update() {
     let home = tempfile::tempdir().unwrap();
-    let mut cli = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"));
-    cli.env("HOME", home.path()).arg("--demo");
-    let output = cli.arg("init").output().unwrap();
-    let entry: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let update = json!({"demo":true,"revision":1,"checksum":entry["checksum"],"data":entry["snapshot"]["input"]["data"]});
+    let entry = seed(&home);
+    let update = json!({"demo":false,"revision":1,"checksum":entry["checksum"],"data":entry["snapshot"]["input"]["data"]});
     let mut child = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
         .env("HOME", home.path())
-        .args(["--demo", "import"])
+        .arg("import")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -223,7 +246,7 @@ fn closed_output_reports_committed_update() {
     );
     assert!(
         home.path()
-            .join("Library/Application Support/Alloc Tilt/demo/000000000002.json")
+            .join("Library/Application Support/Alloc Tilt/portfolio/000000000002.json")
             .is_file()
     );
 }
@@ -234,12 +257,11 @@ fn validate_and_import_check_head_after_stdin() {
     let run = || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"));
         cmd.env("HOME", home.path())
-            .arg("--demo")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd
     };
-    assert!(run().arg("init").output().unwrap().status.success());
+    seed(&home);
     for cmd in ["validate", "import"] {
         let data = run().arg("template").output().unwrap().stdout;
         let mut pending = run().arg(cmd).stdin(Stdio::piped()).spawn().unwrap();
@@ -265,4 +287,32 @@ fn non_utf8_args_return_json() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].is_string());
+}
+
+#[test]
+fn obsolete_commands_do_not_access_portfolio() {
+    let home = tempfile::tempdir().unwrap();
+    let base = home.path().join("Library/Application Support/Alloc Tilt");
+    let old = base.join("demo");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("000000000001.json"), "keep").unwrap();
+    for op in ["--demo", "--demo init", "init", "sample", "--smoke-test"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+            .env("HOME", home.path())
+            .args(op.split_whitespace())
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(!base.join("portfolio").exists());
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+        .env("HOME", home.path())
+        .arg("history")
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"[]\n");
+    assert_eq!(
+        std::fs::read(old.join("000000000001.json")).unwrap(),
+        b"keep"
+    );
 }

@@ -363,7 +363,7 @@ mod replacement {
     #[test]
     fn reject_changed_files_and_directory() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().canonicalize().unwrap().join("demo");
+        let path = home.path().canonicalize().unwrap().join("portfolio");
         std::fs::create_dir(&path).unwrap();
         let store = Directory(path.clone(), File::open(&path).unwrap());
         let first = store.save(None, sample()).unwrap();

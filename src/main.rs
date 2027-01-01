@@ -7,7 +7,7 @@ mod ui;
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 
 fn main() -> std::process::ExitCode {
-    let Ok(mut args) = std::env::args_os()
+    let Ok(args) = std::env::args_os()
         .skip(1)
         .map(|v| v.into_string())
         .collect::<Result<Vec<_>, _>>()
@@ -19,20 +19,15 @@ fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::FAILURE;
     };
-    let demo = args.first().is_some_and(|a| a == "--demo");
-    if demo {
-        args.remove(0);
-    }
-    let smoke = args == ["--smoke-test"];
-    if !args.is_empty() && !smoke {
-        match cli::run(&args, demo) {
+    if !args.is_empty() {
+        match cli::run(&args) {
             Ok(v) => {
                 let mut output = std::io::stdout().lock();
                 if writeln!(output, "{v}")
                     .and_then(|_| output.flush())
                     .is_err()
                 {
-                    let saved = matches!(args[0].as_str(), "init" | "import");
+                    let saved = args[0] == "import";
                     let _ = writeln!(
                         std::io::stderr(),
                         "{}",
@@ -65,15 +60,7 @@ fn main() -> std::process::ExitCode {
                 },
                 move |window, cx| {
                     window.set_window_title("Alloc Tilt");
-                    if smoke {
-                        window.on_next_frame(|window, _| {
-                            window.on_next_frame(|window, _| {
-                                println!("GPUI reached the second frame");
-                                window.remove_window();
-                            });
-                        });
-                    }
-                    cx.new(|cx| ui::Dashboard::new(demo, cx))
+                    cx.new(|cx| ui::Dashboard::new(cx))
                 },
             );
             cx.spawn(async move |cx| {
@@ -87,4 +74,10 @@ fn main() -> std::process::ExitCode {
             cx.activate(true);
         });
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod fixtures {
+    use alloc_tilt::*;
+    include!("../tests/support/fixtures.rs");
 }
