@@ -29,7 +29,7 @@ fn mode(demo: bool) -> &'static str {
 impl Directory {
     fn existing(path: PathBuf) -> Result<Self> {
         ensure!(
-            path.is_absolute() && path.canonicalize()?.as_os_str() == path.as_os_str(),
+            path.is_absolute() && path.canonicalize()? == path,
             "絶対パスを指定してください。リンクは使えません"
         );
         let dir = Self(
@@ -71,6 +71,7 @@ impl Directory {
             OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )?);
+        private_output(&f)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         self.verify_temp(&f, &tmp, bytes)?;
@@ -159,6 +160,22 @@ impl Store {
             location,
         };
         store.verify_location()?;
+        if generation > 0 {
+            let receipt = format!("{name}-receipt-{generation:012}");
+            if !store.base.names()?.contains(&receipt) {
+                // Interrupted after publishing location. Do not permit a single
+                // append until both the copy and the recovery receipt are durable.
+                store.load()?;
+                store
+                    .base
+                    .publish(&receipt, b"committed")
+                    .context("切替の完了を記録できません。設定の権限を確認してください")?;
+            }
+            ensure!(
+                store.base.read_setting(&receipt)? == b"committed",
+                "保存先の完了記録が破損しています"
+            );
+        }
         Ok(store)
     }
     pub fn folder(demo: bool) -> &'static str {
@@ -207,6 +224,9 @@ impl Store {
     }
     pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
         self.load()?;
+        if self.location.is_some() {
+            private_output(&self.active.1)?;
+        }
         self.active.save(expected, input)
     }
     pub fn relocate(self, parent: &Path, expected: &[Entry]) -> Result<PathBuf> {
@@ -222,6 +242,7 @@ impl Store {
             .context("専用フォルダを新規作成できません。既存名と権限を確認してください")?;
         parent.check_location()?;
         let dest = Directory::existing(parent.0.join(child))?;
+        private_output(&dest.1)?;
         let generation = self.generation + 1;
         let bytes = serde_json::to_vec(&Location {
             demo: self.demo,
@@ -279,7 +300,10 @@ fn switch_and_reopen() {
     let old = s.path().to_owned();
     let path = s.relocate(&parent, std::slice::from_ref(&e)).unwrap();
     assert!(open(false).unwrap().load().unwrap().is_empty());
+    let receipt = base.join("demo-receipt-000000000001");
+    std::fs::rename(&receipt, base.join("interrupted")).unwrap();
     let s = open(true).unwrap();
+    assert_eq!(std::fs::read(&receipt).unwrap(), b"committed");
     assert_eq!(s.path(), path);
     assert!(s.relocate(&parent, std::slice::from_ref(&e)).is_err());
     let s = open(true).unwrap();
@@ -327,4 +351,39 @@ fn refuse_collisions_links_git_and_corrupt_source() {
     assert!(switch(&empty).is_err());
     assert!(std::fs::read_dir(&empty).unwrap().next().is_none());
     assert_eq!(open().path(), old);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn acl_inheritance_blocks_copy_and_append() {
+    use std::process::Command;
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    let base = parent.join("base");
+    let shared = parent.join("shared");
+    std::fs::create_dir(&base).unwrap();
+    std::fs::create_dir(&shared).unwrap();
+    let share = |path: &Path| {
+        assert!(Command::new("/bin/chmod").args(["+a","group:everyone allow list,search,read,readattr,readextattr,readsecurity,file_inherit,directory_inherit"]).arg(path).status().unwrap().success())
+    };
+    let open = || Store::at(Directory::existing(base.clone()).unwrap(), true).unwrap();
+    let first = open().save(None, sample()).unwrap();
+    share(&shared);
+    assert!(
+        open()
+            .relocate(&shared, std::slice::from_ref(&first))
+            .is_err()
+    );
+    assert!(
+        std::fs::read_dir(shared.join(Store::folder(true)))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    let dest = open()
+        .relocate(&parent.join(""), std::slice::from_ref(&first))
+        .unwrap();
+    share(&dest);
+    assert!(open().save(Some(&first), sample()).is_err());
+    assert!(!dest.join("000000000002.json").exists());
 }
