@@ -4,7 +4,8 @@ Apple Silicon、macOS 15 以降が対象です。配布はリポジトリを公�
 
 ## 初回だけ行う準備
 
-1. GitHub で `release` 環境を作り、デプロイ対象は Selected branches and tags でブランチ `main` を指定します。手動配布も使う場合だけタグ `v*` を追加します。ほかの対象は許可しません。main は Squash マージのみ、PR と `macos`・`pr-title` の成功を必須にします。タグは Actions の作成を許可し、更新・削除を禁止します。環境の Required reviewers を有効にし、対象 SHA と署名処理の変更を確認して承認してください。承認したコードは更新鍵にアクセスできます。
+1. GitHub の Settings → Environments で `release` を作ります。Deployment branches and tags は Selected branches and tags を選び、**Branch の main だけ**を追加します。タグやワイルドカードは追加しません。自動配布に Required reviewers の追加は不要です。すでに承認や待機が設定されている環境は、その設定に従います。
+   main のルールセットでは PR 経由の Squash マージ、最新ブランチでの GitHub Actions の `macos` と `pr-title` の成功を必須にし、削除と強制 push を禁止します。バイパスを許可しないでください。タグ `v*` は Actions からの作成を許可し、更新・削除を禁止します。マージされたコードが署名に使われるため、PR ではワークフロー、スクリプト、依存関係の変更も確認します。
 2. 信頼できる Mac で次のコマンドを実行します。固定した [Sparkle 2.11.2](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.2) の SHA-256 を検査してから、専用の Ed25519 鍵をキーチェーンで生成します。公開鍵を環境の **変数** `SPARKLE_PUBLIC_KEY` に登録します。
 
    ```bash
@@ -16,9 +17,9 @@ Apple Silicon、macOS 15 以降が対象です。配布はリポジトリを公�
 
 ## 初回マージ後に配布が止まった場合
 
-配布対象の PR がマージされ、main の macos ジョブが成功すると、署名ジョブの前に [環境](https://docs.github.com/en/rest/deployments/environments)と[デプロイ対象](https://docs.github.com/en/rest/deployments/branch-policies)を読み取り専用で検査します。環境が未作成、承認者が未登録、対象が広すぎる、または API を読めないときは plan ジョブで停止します。ワークフローが無保護の環境を新規作成することを避けるためです。
+配布対象の PR がマージされ、main の macos ジョブが成功すると、署名ジョブの前に [環境](https://docs.github.com/en/rest/deployments/environments)と[デプロイ対象](https://docs.github.com/en/rest/deployments/branch-policies)を読み取り専用で検査します。main の保護が不足、環境が未作成、対象が main 以外を含む、または API を読めないときは plan ジョブで停止します。ワークフローが無保護の環境を新規作成することを避けるためです。
 
-承認後に公開鍵や秘密鍵がなければ release ジョブが失敗します。鍵が一致しなければ署名段階で停止します。いずれの場合もタグと Release は作成されません。リポジトリや組織の変数・シークレットに同名の鍵を登録しないでください。環境の設定が欠けたときにそれらが代わりに使われるおそれがあります。
+公開鍵や秘密鍵がなければ release ジョブが失敗します。鍵が一致しなければ署名段階で停止します。いずれの場合もタグと Release は作成されません。リポジトリや組織の変数・シークレットに同名の鍵を登録しないでください。環境の設定が欠けたときにそれらが代わりに使われるおそれがあります。
 
 設定を完了したら Actions → CI から **main にマージされた SHA** の実行を開き、Re-run all jobs を選びます。PR の実行や feature ブランチの実行では配布されません。初回はタグを手動作成せず、同じ Cargo 版で再試行します。環境の承認待ちになったら対象のコミットを確認してください。
 
@@ -37,9 +38,9 @@ main の CI が成功すると、同じ SHA が main へのマージ済み PR �
 
 タグは CI が通ったコミットを指します。配布ジョブ内だけで Cargo.toml と Cargo.lock を決定した版にそろえて再テストし、設定の表示、アプリのバージョンと Sparkle の更新情報に使います。main やタグのソースに版の変更を書き戻しません。タグから再現するときは専用のクリーンな作業ツリーで `TAG=v1.2.3 node script/release/plan.mjs stamp` のように対象版を適用してください。
 
-手動配布は main 上の対象コミットに、前版より大きい `vX.Y.Z` を付けます。手動と自動は[同じ待ち行列](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)で計画から公開まで直列に処理します。[GITHUB_TOKEN によるタグ作成](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)で後続の push 処理が起動しないため、タグ作成と公開を同じ実行内で完了します。
+タグの push では署名しません。配布は[同じ待ち行列](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)で計画から公開まで直列に処理します。[GITHUB_TOKEN によるタグ作成](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)で後続の push 処理が起動しないため、タグ作成と公開を同じ実行内で完了します。
 
-失敗時は同じ SHA の実行を全ジョブ再実行してください。公開済みの版は再配布せず、同じ SHA の同じ版の自動生成した下書きのみ再開します。別の未配布タグがあると停止します。先にそのタグの実行を復旧してから、新しい SHA の実行をやり直します。古い実行が後から完了しても、新版を巻き戻しません。
+失敗時は同じ SHA の実行を全ジョブ再実行してください。公開済みの版は再配布せず、同じ SHA の同じ版の自動生成した下書きのみ再開します。別の未配布タグがあると停止します。先にそのタグを作った main の CI を復旧してから、新しい SHA の実行をやり直します。古い実行が後から完了しても、新版を巻き戻しません。
 
 `node --test script/release/plan.test.mjs` で版の判定、タグの衝突、下書きからの再開をテストします。公開操作は代役の gh で検査し、GitHub 上にタグや Release は作りません。
 

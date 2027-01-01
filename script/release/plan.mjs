@@ -27,27 +27,25 @@ function compare(a, b) {
 }
 
 // history is newest first. Only completed, stable releases consume PRs.
-export function plan({ history, tags, published, pulls, initial, manual }) {
+export function plan({ history, tags, published, pulls, initial }) {
   const [sha] = history;
   const latest = [...published].sort(compare).at(-1);
   if (latest && !tags.has(latest)) throw Error("Published tag missing");
   const end = latest ? history.indexOf(tags.get(latest)) : history.length;
   if (end === 0) return null;
   if (end < 0) throw Error("Published release outside main history");
-  let tag = manual;
-  if (!manual) {
-    const range = new Set(history.slice(0, end));
-    const merged = pulls.filter(p => p.merged_at && p.base.ref === "main" && range.has(p.merge_commit_sha));
-    if (!merged.some(p => p.merge_commit_sha === sha)) return null;
-    const change = merged.reduce((max, p) => Math.max(max, level(p.title)), 0);
-    if (!change) return null;
-    tag = initial;
-    if (latest) {
-      const next = parts(latest);
-      next[3 - change]++;
-      next.fill(0n, 4 - change);
-      tag = "v" + next.join(".");
-    }
+
+  const range = new Set(history.slice(0, end));
+  const merged = pulls.filter(p => p.merged_at && p.base.ref === "main" && range.has(p.merge_commit_sha));
+  if (!merged.some(p => p.merge_commit_sha === sha)) return null;
+  const change = merged.reduce((max, p) => Math.max(max, level(p.title)), 0);
+  if (!change) return null;
+  let tag = initial;
+  if (latest) {
+    const next = parts(latest);
+    next[3 - change]++;
+    next.fill(0n, 4 - change);
+    tag = "v" + next.join(".");
   }
   parts(tag);
   if (latest && compare(tag, latest) <= 0) throw Error("Version must increase");
@@ -74,23 +72,21 @@ const api = endpoint => JSON.parse(run("gh", "api", "--paginate", "--slurp",
 function current() {
   const { GITHUB_SHA: sha, GITHUB_REF: ref } = process.env;
   if (git("rev-parse", "HEAD") !== sha) throw Error("Checkout differs from CI");
-  const manual = ref.startsWith("refs/tags/") ? ref.slice(10) : null;
-  if (!manual && ref !== "refs/heads/main") throw Error("Unexpected ref");
+  if (ref !== "refs/heads/main") throw Error("Unexpected ref");
   const history = git("rev-list", "--first-parent", "origin/main").split("\n");
   const start = history.indexOf(sha);
   if (start < 0) throw Error("Commit is not on main");
   const tags = new Map(git("tag", "--list", "v*").split("\n").filter(t => stable.test(t))
     .map(t => [t, git("rev-parse", t + "^{commit}")]));
-  if (manual && tags.get(manual) !== sha) throw Error("Tag differs from checkout");
   const releases = api("releases?per_page=100");
   const published = new Set(releases.filter(r => !r.draft && !r.prerelease && stable.test(r.tag_name))
     .map(r => r.tag_name));
   if ([...published].some(t => history.indexOf(tags.get(t)) >= 0 && history.indexOf(tags.get(t)) < start))
     return null; // A newer CI run finished first.
-  const pulls = manual ? [] : api("pulls?state=closed&base=main&per_page=100");
+  const pulls = api("pulls?state=closed&base=main&per_page=100");
   const initial = "v" + JSON.parse(run("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))
     .packages.find(p => p.name === "alloc-tilt").version;
-  return plan({ history: history.slice(start), tags, published, pulls, initial, manual });
+  return plan({ history: history.slice(start), tags, published, pulls, initial });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

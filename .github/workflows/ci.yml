@@ -29,7 +29,10 @@ jobs:
           cargo build --locked
 
   distribute:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    if: >-
+      github.repository == 'tanaka-takuto/alloc-tilt' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !github.event.deleted && !github.event.forced
     needs: macos
     permissions:
       actions: read
