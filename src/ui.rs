@@ -5,6 +5,9 @@ use alloc_tilt::*;
 use anyhow::Result;
 use gpui::{App, Context, Div, SharedString, Window, div, prelude::*, px, relative, rgb};
 
+const DRAFT_CONFLICT: &str =
+    "下書きの作成後に履歴が変わりました。最新の記録から入力し直してください";
+
 enum Page {
     Unavailable,
     Edit,
@@ -108,17 +111,25 @@ fn button(
         .hover(move |v| v.bg(rgb(if primary { 0x084e49 } else { 0xd9e5e7 })))
         .text_color(rgb(if primary { 0xffffff } else { 0x22545c }))
         .child(label)
-        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-            if event.click_count() > 1 {
-                return;
-            }
-            this.error.clear();
-            this.state.validating = false;
-            if let Err(e) = action(this, cx) {
-                this.error = format!("{e:#}")
-            }
-            cx.notify();
-        }))
+        .on_click(
+            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                if event.click_count() > 1 {
+                    return;
+                }
+                this.error.clear();
+                this.state.validating = false;
+                let previous = std::mem::discriminant(&this.page);
+                if let Err(e) = action(this, cx) {
+                    this.error = format!("{e:#}")
+                } else if previous != std::mem::discriminant(&this.page)
+                    && matches!(this.page, Page::Edit | Page::Holdings)
+                {
+                    this.form
+                        .focus_first(matches!(this.page, Page::Holdings), window, cx);
+                }
+                cx.notify();
+            }),
+        )
 }
 impl Dashboard {
     pub fn new(cx: &mut App) -> Self {
@@ -159,10 +170,7 @@ impl Dashboard {
         Ok(store)
     }
     fn draft(&self, cx: &App) -> Result<(Input, Option<Report>)> {
-        anyhow::ensure!(
-            !self.state.conflict,
-            "下書きの作成後に履歴が変わりました。最新の記録から入力し直してください"
-        );
+        anyhow::ensure!(!self.state.conflict, DRAFT_CONFLICT);
         if matches!(self.page, Page::Edit) && self.form.account.text(0, cx).is_empty() {
             anyhow::bail!("配分だけ保存するか、保有資産で現金残高を入力してください")
         }
@@ -430,13 +438,14 @@ impl Dashboard {
             Ok(())
         })))
     }
-    fn holdings(&self, cx: &mut Context<Self>) -> Div {
-        if !self
-            .form
+    fn has_assets(&self, cx: &App) -> bool {
+        self.form
             .assets
             .iter()
             .any(|a| !a.text(0, cx).trim().is_empty())
-        {
+    }
+    fn holdings(&self, cx: &mut Context<Self>) -> Div {
+        if !self.has_assets(cx) {
             return card()
                 .child(title("先に資産を設定してください"))
                 .child(line().child(button(
@@ -1159,7 +1168,7 @@ impl Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for row in &mut self.form.products {
-            row.track_quote(cx)
+            row.track_quote(row.editing_name(window, cx), cx)
         }
         let compact = window.viewport_size().width < px(900.);
         let narrow = window.viewport_size().width < px(1030.);
@@ -1168,7 +1177,7 @@ impl Render for Dashboard {
             dirty || self.state.pending.is_some() || self.state.folder_input.is_some(),
         );
         let editing = matches!(self.page, Page::Edit | Page::Holdings);
-        let preview = if editing {
+        let preview = if editing && !self.state.read_failed {
             let result = self.draft(cx);
             if self.state.validating && !self.state.read_failed {
                 self.error = result
@@ -1290,19 +1299,24 @@ impl Render for Dashboard {
             Page::Start | Page::Rebalance => unreachable!(),
             Page::Edit | Page::Holdings => {
                 nav = nav
-                    .child(button("計算して確認", cx, |s, cx| {
-                        s.state.discard = false;
-                        if !s.state.path.as_os_str().is_empty() {
-                            s.state.read_failed = true;
-                            s.refresh_records(cx)?;
-                            s.state.read_failed = false;
-                        }
-                        s.state.validating = true;
-                        let (input, report) = s.draft(cx)?;
-                        s.state.validating = false;
-                        s.page = Page::Preview(Box::new(input), report);
-                        Ok(())
-                    }))
+                    .when(
+                        matches!(self.page, Page::Edit) || self.has_assets(cx),
+                        |nav| {
+                            nav.child(button("計算して確認", cx, |s, cx| {
+                                s.state.discard = false;
+                                if !s.state.path.as_os_str().is_empty() {
+                                    s.state.read_failed = true;
+                                    s.refresh_records(cx)?;
+                                    s.state.read_failed = false;
+                                }
+                                s.state.validating = true;
+                                let (input, report) = s.draft(cx)?;
+                                s.state.validating = false;
+                                s.page = Page::Preview(Box::new(input), report);
+                                Ok(())
+                            }))
+                        },
+                    )
                     .when(!self.state.discard, |d| {
                         d.child(button("変更を破棄…", cx, |s, _| {
                             s.state.discard = true;
@@ -1392,12 +1406,8 @@ impl Render for Dashboard {
                             money(r.total)
                         )))
                     })
-                    .child(button("入力に戻る", cx, |s, _| {
-                        s.page = if s.state.holdings {
-                            Page::Holdings
-                        } else {
-                            Page::Edit
-                        };
+                    .child(button("入力に戻る", cx, |s, cx| {
+                        s.navigate(if s.state.holdings { 2 } else { 1 }, cx);
                         Ok(())
                     }))
                     .when(!self.error.is_empty(), |bar| {
@@ -1537,7 +1547,7 @@ impl Render for Dashboard {
                     .child(nav.p_4().flex_shrink_0())
                     .when(editing && self.history.last().is_some_and(|e|e.snapshot.version<4),|d|d.child(div().bg(rgb(0xffe9dc)).p_2().child("旧方式から商品別の逆数配分に切り替えます。段階と原資は引き継ぎません。商品の最高値を入力してください。")))
                     .when(self.state.conflict,|d|d.child(div().p_2().bg(rgb(0xffe9dc)).text_color(rgb(0x8a341f)).child("履歴または保存先が変わりました。下書きは保存できません。「保有資産」で変更を破棄し、入力し直してください。")))
-                    .when(!self.error.is_empty(), |d| {
+                    .when(!self.error.is_empty() && !(self.state.conflict && self.error == DRAFT_CONFLICT), |d| {
                         d.child(
                             div()
                                 .p_3()
