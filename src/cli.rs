@@ -76,7 +76,16 @@ pub fn public_error(e: &anyhow::Error) -> String {
             err.line(),
             err.column()
         )
-    } else if e.downcast_ref::<std::io::Error>().is_some() {
+    } else if e.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::EXIST) {
+        "履歴が変更されました。再読み込みしてください".into()
+    } else if e.downcast_ref::<std::io::Error>().is_some()
+        || e.downcast_ref::<rustix::io::Errno>().is_some_and(|v| {
+            matches!(
+                *v,
+                rustix::io::Errno::ACCESS | rustix::io::Errno::PERM | rustix::io::Errno::ROFS
+            )
+        })
+    {
         "入出力に失敗しました。保存先と権限を確認してください".into()
     } else {
         format!("{e:#}")

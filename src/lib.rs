@@ -69,7 +69,7 @@ fn label(s: &str) -> Result<()> {
         !s.is_empty()
             && s.trim() == s
             && !s.contains(char::is_control)
-            && !s.contains(['\u{200b}', '\u{200c}', '\u{200d}', '\u{feff}'])
+            && !s.contains(['\u{2060}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{feff}'])
             && !s
                 .chars()
                 .any(|c| matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))

@@ -54,6 +54,13 @@ impl ReadSet {
                 "履歴が差し替えられました。再読み込みしてください"
             );
         }
+        ensure!(
+            store
+                .names()?
+                .iter()
+                .eq(self.0.iter().map(|(name, _)| name)),
+            "履歴の件数または名前が変わりました。再読み込みしてください"
+        );
         store.check_location()
     }
 }
@@ -102,8 +109,7 @@ impl Store {
     pub fn load(&self) -> Result<Vec<Entry>> {
         Ok(self.read_history()?.0)
     }
-    fn read_history(&self) -> Result<(Vec<Entry>, ReadSet)> {
-        let mut read = ReadSet(vec![]);
+    fn names(&self) -> Result<Vec<String>> {
         let mut paths = vec![];
         self.check_location()?;
         for item in Dir::read_from(&self.1)? {
@@ -114,6 +120,11 @@ impl Store {
             }
         }
         paths.sort();
+        Ok(paths)
+    }
+    fn read_history(&self) -> Result<(Vec<Entry>, ReadSet)> {
+        let mut read = ReadSet(vec![]);
+        let paths = self.names()?;
         let mut history: Vec<Entry> = vec![];
         for (n, p) in paths.iter().enumerate() {
             let revision = n + 1;
@@ -180,10 +191,12 @@ impl Store {
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )?);
+        let bytes = serde_json::to_vec_pretty(&entry)?;
         let result = (|| -> Result<()> {
-            tmp.write_all(&serde_json::to_vec_pretty(&entry)?)?;
+            tmp.write_all(&bytes)?;
             tmp.sync_all()?;
             read.verify(self)?;
+            self.verify_temp(&tmp, &name, &bytes)?;
             renameat_with(
                 &self.1,
                 name.as_str(),
@@ -194,13 +207,44 @@ impl Store {
             .context("履歴を追加できません。再読み込みしてください")?;
             Ok(())
         })();
-        if result.is_err() {
+        if result.is_err() && self.same_file(&tmp, &name).unwrap_or(false) {
             let _ = unlinkat(&self.1, name.as_str(), AtFlags::empty());
         }
         result?;
         self.1.sync_all()?;
-        self.check_location()?;
+        let records = self
+            .load()
+            .context("追記後の確認に失敗しました。再実行前に履歴を確認してください")?;
+        ensure!(
+            records.get(entry.snapshot.revision - 1) == Some(&entry),
+            "追記内容が一致しません。再実行前に履歴を確認してください"
+        );
         Ok(entry)
+    }
+    fn same_file(&self, tmp: &File, name: &str) -> Result<bool> {
+        let current = File::from(openat(&self.1, name, READ, Mode::empty())?).metadata()?;
+        let original = tmp.metadata()?;
+        Ok(current.is_file()
+            && current.nlink() == 1
+            && original.dev() == current.dev()
+            && original.ino() == current.ino())
+    }
+    fn verify_temp(&self, tmp: &File, name: &str, bytes: &[u8]) -> Result<()> {
+        use std::io::Read;
+        let file = File::from(openat(&self.1, name, READ, Mode::empty())?);
+        let original = tmp.metadata()?;
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && meta.dev() == original.dev() && meta.ino() == original.ino(),
+            "保存中の一時ファイルが差し替えられました"
+        );
+        let mut actual = Vec::new();
+        file.take(bytes.len() as u64 + 1).read_to_end(&mut actual)?;
+        ensure!(
+            actual == bytes && self.same_file(tmp, name)?,
+            "保存中の一時ファイルが変更されました"
+        );
+        Ok(())
     }
 }
 
@@ -341,5 +385,27 @@ mod replacement {
         m.price = 11000;
         m.ath_date = m.date.clone();
         assert!(store.save(Some(&first), input).is_err());
+    }
+}
+
+#[cfg(test)]
+mod publication {
+    use super::*;
+    #[test]
+    fn reject_extra_entry_or_replaced_temporary_file() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().canonicalize().unwrap();
+        let store = Store(path.clone(), File::open(&path).unwrap());
+        let (_, read) = store.read_history().unwrap();
+        let name = ".tmp-test";
+        let file = File::create(path.join(name)).unwrap();
+        store.verify_temp(&file, name, b"").unwrap();
+        std::fs::write(path.join(name), "changed").unwrap();
+        assert!(store.verify_temp(&file, name, b"").is_err());
+        std::fs::rename(path.join(name), path.join(".other")).unwrap();
+        File::create(path.join(name)).unwrap();
+        assert!(store.verify_temp(&file, name, b"").is_err());
+        File::create(path.join("backup.json")).unwrap();
+        assert!(read.verify(&store).is_err());
     }
 }

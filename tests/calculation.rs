@@ -161,3 +161,10 @@ fn reject_equivalent_display_names() {
         assert!(i.calculate(today()).is_err());
     }
 }
+
+#[test]
+fn reject_invisible_source() {
+    let mut i = sample();
+    i.data.source = "\u{2060}".into();
+    assert!(i.calculate(today()).is_err());
+}
