@@ -411,3 +411,21 @@ fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
         assert!(form.read(cx).unwrap_err().to_string().contains("所属資産"));
     })
 }
+
+impl Form {
+    pub fn values(&self, cx: &App) -> Vec<String> {
+        let mut v = vec![format!("{:?}", self.strategy)];
+        v.extend(self.account.read(cx));
+        for row in &self.assets {
+            v.extend(row.read(cx));
+            v.push(row.price_date(4, cx));
+            v.push(format!("{:?}", row.sensitivity));
+        }
+        for row in &self.products {
+            v.extend(row.read(cx));
+            v.push(row.price_date(3, cx));
+            v.push(format!("{:?}", row.selected));
+        }
+        v
+    }
+}

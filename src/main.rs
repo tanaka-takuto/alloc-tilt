@@ -63,6 +63,7 @@ fn main() -> std::process::ExitCode {
                     ..Default::default()
                 },
                 move |window, cx| {
+                    window.set_window_title("Alloc Tilt");
                     if smoke {
                         window.on_next_frame(|window, _| {
                             window.on_next_frame(|window, _| {
