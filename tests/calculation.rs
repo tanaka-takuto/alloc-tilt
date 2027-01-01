@@ -138,3 +138,26 @@ fn ath_date_is_first_record() {
     i.data.markets[0].ath_date = today().to_string();
     assert!(i.check_update(Some(&prev)).is_ok());
 }
+
+#[test]
+fn reject_equivalent_display_names() {
+    for (a, b) in [
+        ("テストガ", "テストカ\u{3099}"),
+        ("Ａ", "A"),
+        ("テスト", "テス\u{200b}ト"),
+    ] {
+        let mut i = sample();
+        for (n, name) in [a, b].iter().enumerate() {
+            i.plan.assets[n + 1].name = name.to_string();
+            i.data.markets[n].asset = name.to_string();
+            i.plan.products[n].asset = name.to_string();
+        }
+        assert!(i.calculate(today()).is_err());
+        let mut i = sample();
+        for (n, name) in [a, b].iter().enumerate() {
+            i.plan.products[n].name = name.to_string();
+            i.data.holdings[n].product = name.to_string();
+        }
+        assert!(i.calculate(today()).is_err());
+    }
+}

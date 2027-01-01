@@ -406,6 +406,7 @@ impl Render for Dashboard {
                         s.page = Page::Edit;
                         Ok(())
                     }))
+                    .when(!self.error.is_empty(),|bar|bar.child(button("変更を破棄して再読み込み",cx,|s,cx|s.reload(cx))))
                     .child("保存前の確認");
                 (2, detail(i, r))
             }

@@ -111,6 +111,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "icu_normalizer",
  "serde",
  "serde_json",
  "sha2",

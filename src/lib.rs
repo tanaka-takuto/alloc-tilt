@@ -59,9 +59,21 @@ fn parse(s: &str) -> Result<Date> {
     Date::parse(s, format_description!("[year]-[month]-[day]"))
         .context("日付は YYYY-MM-DD で入力してください")
 }
+fn name_key(s: &str) -> String {
+    icu_normalizer::ComposingNormalizer::new_nfkc()
+        .normalize(s)
+        .into_owned()
+}
 fn label(s: &str) -> Result<()> {
     ensure!(
-        !s.is_empty() && s.trim() == s && !s.contains(char::is_control) && s.chars().count() <= 100,
+        !s.is_empty()
+            && s.trim() == s
+            && !s.contains(char::is_control)
+            && !s.contains(['\u{200b}', '\u{200c}', '\u{200d}', '\u{feff}'])
+            && !s
+                .chars()
+                .any(|c| matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+            && s.chars().count() <= 100,
         "名前・取得元は前後の空白を除いて1〜100文字で入力してください"
     );
     Ok(())
@@ -115,7 +127,11 @@ impl Input {
                 format!("資産 {n}")
             };
             label(&a.name).with_context(|| format!("{number} の資産名"))?;
-            ensure!(names.insert(&a.name), "資産名が重複しています。{}", number);
+            ensure!(
+                names.insert(name_key(&a.name)),
+                "資産名が重複しています。{}",
+                number
+            );
             ensure!(
                 a.base_bp <= a.cap_bp && a.cap_bp <= FULL,
                 "{} の基本配分と上限を確認してください",
@@ -204,7 +220,9 @@ impl Input {
             let number = format!("商品 {}", n + 1);
             label(&p.name).with_context(|| format!("{number} の商品名"))?;
             ensure!(
-                products.insert(&p.name) && p.asset != CASH && (1..=MAX).contains(&p.unit),
+                products.insert(name_key(&p.name))
+                    && p.asset != CASH
+                    && (1..=MAX).contains(&p.unit),
                 "{} の重複、所属資産、単位を確認してください",
                 number
             );
