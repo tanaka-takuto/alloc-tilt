@@ -1,0 +1,302 @@
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use time::{Date, OffsetDateTime, macros::format_description};
+
+macro_rules! record {
+    ($name:ident {$($field:ident:$ty:ty),* $(,)?}) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {$(pub $field:$ty),*}
+    };
+}
+record!(Plan { funding:String, assets:Vec<Asset>, products:Vec<Product> });
+record!(Asset {name:String, index:String, base_bp:u64, cap_bp:u64, steps:Vec<Step>});
+record!(Step {
+    drop_bp: u64,
+    add_bp: u64
+});
+record!(Product {
+    name: String,
+    asset: String,
+    unit: u64
+});
+record!(Data {date:String, source:String,cash:u64, markets:Vec<Market>, holdings:Vec<Holding>});
+record!(Market {
+    asset: String,
+    price: u64,
+    date: String,
+    source: String,
+    ath: u64,
+    ath_date: String,
+    ath_source: String
+});
+record!(Holding {
+    product: String,
+    quantity: u64,
+    nav: u64,
+    date: String,
+    source: String
+});
+record!(Input {
+    plan: Plan,
+    data: Data
+});
+record!(Report {total:u64, requested_bp:u64, funded_bp:u64, rows:Vec<Row>});
+record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,drop_bp:u64,matched:Option<Step>,requested_bp:u64});
+pub const CASH: &str = "現金";
+pub const FULL: u64 = 10000;
+pub const MAX: u64 = 9_000_000_000_000_000;
+
+pub fn today() -> Date {
+    (OffsetDateTime::now_utc() + time::Duration::hours(9)).date()
+}
+fn parse(s: &str) -> Result<Date> {
+    Date::parse(s, format_description!("[year]-[month]-[day]"))
+        .context("日付は YYYY-MM-DD で入力してください")
+}
+fn label(s: &str) -> Result<()> {
+    ensure!(
+        !s.is_empty() && s.trim() == s && !s.contains(char::is_control) && s.chars().count() <= 100,
+        "名前・取得元は前後の空白を除いて1〜100文字で入力してください"
+    );
+    Ok(())
+}
+fn fresh(s: &str, source: &str, as_of: Date) -> Result<Date> {
+    label(source)?;
+    let d = parse(s)?;
+    ensure!(
+        (0..=7).contains(&(as_of - d).whole_days()),
+        "{s} は未来または8日以上前です。最新のデータを確認してください"
+    );
+    Ok(d)
+}
+// Largest remainders, with registration order as a stable tie breaker.
+fn distribute(total: u64, weights: &[u64]) -> Vec<u64> {
+    let sum = weights.iter().map(|&v| v as u128).sum::<u128>();
+    if sum == 0 {
+        return vec![0; weights.len()];
+    }
+    let amounts: Vec<_> = weights.iter().map(|&w| w as u128 * total as u128).collect();
+    let mut result: Vec<_> = amounts.iter().map(|v| (v / sum) as u64).collect();
+    let mut order: Vec<_> = (0..weights.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(amounts[i] % sum));
+    for i in order
+        .into_iter()
+        .take((total - result.iter().sum::<u64>()) as usize)
+    {
+        result[i] += 1
+    }
+    result
+}
+impl Input {
+    pub fn calculate(&self, as_of: Date) -> Result<Report> {
+        let Self { plan, data } = self;
+        fresh(&data.date, &data.source, as_of)?;
+        ensure!(data.cash <= MAX, "現金が上限を超えています");
+        let mut names = HashSet::new();
+        let mut rows = Vec::new();
+        ensure!(
+            (2..=100).contains(&plan.assets.len()),
+            "現金と少なくとも1つの資産を登録してください（最大100件）"
+        );
+        for a in &plan.assets {
+            label(&a.name)?;
+            ensure!(names.insert(&a.name), "資産名が重複しています。{}", a.name);
+            ensure!(
+                a.base_bp <= a.cap_bp && a.cap_bp <= FULL,
+                "{} の基本配分と上限を確認してください",
+                a.name
+            );
+            let cash = a.name == CASH;
+            ensure!(
+                !(cash || a.name == plan.funding) || a.steps.is_empty(),
+                "現金と原資には上乗せを設定できません"
+            );
+            let drop_bp = if cash {
+                ensure!(a.index.is_empty(), "現金の指数は空欄です");
+                0
+            } else {
+                label(&a.index)?;
+                let m = data
+                    .markets
+                    .iter()
+                    .find(|m| m.asset == a.name)
+                    .with_context(|| format!("{} の市場データが必要です", a.name))?;
+                let d = fresh(&m.date, &m.source, as_of)?;
+                label(&m.ath_source)?;
+                ensure!(
+                    m.price > 0 && m.price <= m.ath && m.ath <= MAX && parse(&m.ath_date)? <= d,
+                    "{} の現在値・最高値・最高値の日付を確認してください。高値更新時は最高値も更新してください",
+                    a.name
+                );
+                (((m.ath - m.price) as u128 * FULL as u128) / m.ath as u128) as u64
+            };
+            let mut prev = (0, 0);
+            let mut matched = None;
+            for s in &a.steps {
+                ensure!(
+                    (prev.0 + 1..FULL).contains(&s.drop_bp)
+                        && (prev.1 + 1..=FULL).contains(&s.add_bp),
+                    "{} の下落率と上乗せは正の値を小さい順に設定してください（下落率は100%未満）",
+                    a.name
+                );
+                prev = (s.drop_bp, s.add_bp);
+                if drop_bp >= s.drop_bp {
+                    matched = Some(s.clone())
+                }
+            }
+            let requested_bp = matched
+                .as_ref()
+                .map_or(0, |s| s.add_bp.min(a.cap_bp - a.base_bp));
+            rows.push(Row {
+                asset: a.name.clone(),
+                value: if cash { data.cash } else { 0 },
+                current_bp: 0,
+                base_bp: a.base_bp,
+                target_bp: a.base_bp,
+                target: 0,
+                trade: 0,
+                drop_bp,
+                matched,
+                requested_bp,
+            });
+        }
+        ensure!(
+            rows.iter().any(|r| r.asset == CASH) && data.markets.len() + 1 == rows.len(),
+            "現金と各資産の市場データを過不足なく登録してください"
+        );
+        ensure!(
+            rows.iter().map(|r| r.base_bp).sum::<u64>() == FULL,
+            "基本配分の合計を100%にしてください"
+        );
+        let fund = rows
+            .iter()
+            .position(|r| r.asset == plan.funding)
+            .context("原資に登録済みの資産名を指定してください")?;
+        let mut products = HashSet::new();
+        ensure!(
+            plan.products.len() == data.holdings.len() && plan.products.len() <= 1000,
+            "商品と保有データの件数を確認してください（最大1000件）"
+        );
+        let mut total = data.cash;
+        for p in &plan.products {
+            label(&p.name)?;
+            ensure!(
+                products.insert(&p.name) && p.asset != CASH && (1..=MAX).contains(&p.unit),
+                "{} の重複、所属資産、単位を確認してください",
+                p.name
+            );
+            let h = data
+                .holdings
+                .iter()
+                .find(|h| h.product == p.name)
+                .with_context(|| format!("{} の保有データが必要です", p.name))?;
+            fresh(&h.date, &h.source, as_of)?;
+            ensure!(
+                (1..=MAX).contains(&h.nav) && h.quantity <= MAX,
+                "{} の基準価額・数量を確認してください",
+                p.name
+            );
+            let value = (h.quantity as u128 * h.nav as u128 + p.unit as u128 / 2) / p.unit as u128;
+            ensure!(value <= (MAX - total) as u128, "総額が上限を超えています");
+            rows.iter_mut()
+                .find(|r| r.asset == p.asset)
+                .context("商品の所属資産が未登録です")?
+                .value += value as u64;
+            total += value as u64;
+        }
+        ensure!(
+            total > 0,
+            "総資産額が0円です。数量または現金を入力してください"
+        );
+        let requests: Vec<_> = rows.iter().map(|r| r.requested_bp).collect();
+        let requested_bp = requests.iter().sum::<u64>();
+        let funded_bp = requested_bp.min(rows[fund].base_bp);
+        rows[fund].target_bp -= funded_bp;
+        for (r, extra) in rows.iter_mut().zip(distribute(funded_bp, &requests)) {
+            r.target_bp += extra
+        }
+        let targets = distribute(total, &rows.iter().map(|r| r.target_bp).collect::<Vec<_>>());
+        let current = distribute(FULL, &rows.iter().map(|r| r.value).collect::<Vec<_>>());
+        for ((r, target), ratio) in rows.iter_mut().zip(targets).zip(current) {
+            r.current_bp = ratio;
+            r.target = target;
+            r.trade = target as i64 - r.value as i64;
+        }
+        Ok(Report {
+            total,
+            requested_bp,
+            funded_bp,
+            rows,
+        })
+    }
+}
+pub fn sample() -> Input {
+    let date = today().to_string();
+    let source = "架空データ".to_string();
+    let mut input = Input {
+        plan: Plan {
+            funding: CASH.into(),
+            assets: vec![Asset {
+                name: CASH.into(),
+                index: String::new(),
+                base_bp: 2000,
+                cap_bp: 10000,
+                steps: vec![],
+            }],
+            products: vec![],
+        },
+        data: Data {
+            date: date.clone(),
+            source: source.clone(),
+            cash: 200000,
+            markets: vec![],
+            holdings: vec![],
+        },
+    };
+    for (name, base, price, quantity) in [
+        ("海の株式", 5000, 7800, 500000),
+        ("森の債券", 3000, 9400, 300000),
+    ] {
+        let product = format!("{name}ファンド");
+        input.plan.assets.push(Asset {
+            name: name.into(),
+            index: format!("{name}指数・終値"),
+            base_bp: base,
+            cap_bp: base + 1000,
+            steps: vec![
+                Step {
+                    drop_bp: 1000,
+                    add_bp: 500,
+                },
+                Step {
+                    drop_bp: 2000,
+                    add_bp: 1200,
+                },
+            ],
+        });
+        input.plan.products.push(Product {
+            name: product.clone(),
+            asset: name.into(),
+            unit: 10000,
+        });
+        input.data.markets.push(Market {
+            asset: name.into(),
+            price,
+            date: date.clone(),
+            source: source.clone(),
+            ath: 10000,
+            ath_date: (today() - time::Duration::days(90)).to_string(),
+            ath_source: source.clone(),
+        });
+        input.data.holdings.push(Holding {
+            product,
+            quantity,
+            nav: 10000,
+            date: date.clone(),
+            source: source.clone(),
+        });
+    }
+    input
+}
