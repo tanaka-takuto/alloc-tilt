@@ -853,8 +853,16 @@ impl Dashboard {
                             let Some(path) = s.state.pending.take() else {
                                 return Ok(());
                             };
-                            let next = s.current_store()?.relocate(&path, &s.history)?;
-                            s.state.path = next;
+                            let result=s.current_store()?.relocate(&path,&s.history);
+                            // Publication can succeed even if the final sync fails.
+                            let store=Store::open(s.demo)?;
+                            if result.is_err() && s.state.path!=store.path(){
+                                s.state.path=store.path().to_owned();
+                                anyhow::bail!("保存先が変わりました。保存前に履歴と現在のフォルダを確認してください");
+                            }
+                            let next=result?;
+                            s.state.path=store.path().to_owned();
+                            anyhow::ensure!(s.state.path==next && store.load()?==s.history,"切替後に履歴が変わりました。再読み込みしてください");
                             s.state.notice = "保存先を切り替えました".into();
                             Ok(())
                         })),
@@ -961,78 +969,127 @@ impl Render for Dashboard {
         if dirty {
             nav = nav.child(div().text_color(rgb(0x994114)).child("未保存"));
         }
-        let (key,body)=match &self.page{
-            Page::Settings=>(7,self.settings(cx)),
-            Page::Rebalance if !self.history.is_empty()=>{
-                let s=&self.history.last().unwrap().snapshot;
-                nav=nav.child(muted(format!("保存済み #{}　発注なし",s.revision)));
-                (8,detail(&s.input,&s.report,narrow))
+        let (key, body) = match &self.page {
+            Page::Settings => (7, self.settings(cx)),
+            Page::Rebalance if !self.history.is_empty() => {
+                let s = &self.history.last().unwrap().snapshot;
+                nav = nav.child(muted(format!("保存済み #{}　発注なし", s.revision)));
+                (8, detail(&s.input, &s.report, narrow))
             }
-            Page::Start if !self.history.is_empty()=>{
-                if !dirty {nav=nav.child(button("再読み込み",cx,|s,cx|s.reload(cx)));}
-                (0,self.overview(cx))
-            }
-            Page::Unavailable => (5,
- card().child(title("履歴を読み込めません")).child("保存先と権限を確認してください。破損時はバックアップからフォルダ全体を復元してください。").child(line().child(button("再読み込み",cx,|s,cx|s.reload(cx))))),
-            Page::Start|Page::Rebalance|Page::History if self.history.is_empty() =>{
-                let mut start=card().p_6().child(title("保存済みの記録はありません"))
-                .child(muted("基本配分と保有資産を入力し、計算結果を履歴に保存してください。"))
-                .child(line().child(button("アセットアロケーション設定へ",cx,|s,_|{s.navigate(1);Ok(())})));
+            Page::Start if !self.history.is_empty() => {
                 if !dirty {
-                    nav=nav.child(button("再読み込み",cx,|s,cx|s.reload(cx)));
-                    start=start.child(line().child(if self.demo {
- button("架空の設定を試す",cx,|s,cx|{s.form=Form::new(Some(&sample()),cx);s.navigate(1);Ok(())}).into_any_element()
-}else{
-button("架空データで試す",cx,|s,cx|s.switch(true,cx)).into_any_element()}));
+                    nav = nav.child(button("再読み込み", cx, |s, cx| s.reload(cx)));
                 }
-                (0,start)
+                (0, self.overview(cx))
             }
-            Page::Start|Page::Rebalance=>unreachable!(),
-            Page::Edit|Page::Holdings=>{
-                nav=nav
+            Page::Unavailable => {
+                let panel=card().child(title("履歴を読み込めません"))
+                    .child("保存先と権限を確認してください。破損時はバックアップからフォルダ全体を復元してください。")
+                    .child(line().child(button("再読み込み",cx,|s,cx|s.reload(cx))));
+                (5, panel)
+            }
+            Page::Start | Page::Rebalance | Page::History if self.history.is_empty() => {
+                let mut start = card()
+                    .p_6()
+                    .child(title("保存済みの記録はありません"))
+                    .child(muted(
+                        "基本配分と保有資産を入力し、計算結果を履歴に保存してください。",
+                    ))
+                    .child(line().child(button(
+                        "アセットアロケーション設定へ",
+                        cx,
+                        |s, _| {
+                            s.navigate(1);
+                            Ok(())
+                        },
+                    )));
+                if !dirty {
+                    nav = nav.child(button("再読み込み", cx, |s, cx| s.reload(cx)));
+                    start = start.child(line().child(if self.demo {
+                        button("架空の設定を試す", cx, |s, cx| {
+                            s.form = Form::new(Some(&sample()), cx);
+                            s.navigate(1);
+                            Ok(())
+                        })
+                        .into_any_element()
+                    } else {
+                        button("架空データで試す", cx, |s, cx| s.switch(true, cx))
+                            .into_any_element()
+                    }));
+                }
+                (0, start)
+            }
+            Page::Start | Page::Rebalance => unreachable!(),
+            Page::Edit | Page::Holdings => {
+                nav = nav
                     .child(button("計算して確認", cx, |s, cx| {
-                        let (input,report)=s.draft(cx)?;
+                        let (input, report) = s.draft(cx)?;
                         s.page = Page::Preview(Box::new(input), report);
                         Ok(())
                     }))
                     .child(button("変更を破棄して戻る", cx, |s, cx| {
                         s.reload(cx)
                     }))
-                    .when(active==1,|d|d.child(button("？ 計算方法",cx,|s,_|{s.state.help = !s.state.help;Ok(())})));
-                if active==1 {(1,self.edit(cx,&preview))}else{(6,self.holdings(cx))}
+                    .when(active == 1, |d| {
+                        d.child(button("？ 計算方法", cx, |s, _| {
+                            s.state.help = !s.state.help;
+                            Ok(())
+                        }))
+                    });
+                if active == 1 {
+                    (1, self.edit(cx, &preview))
+                } else {
+                    (6, self.holdings(cx))
+                }
             }
             Page::Preview(i, r) => {
                 // Never put Save under the previous calculation button.
-                nav = line().child(button("履歴に保存", cx, |s, cx| {
-                    if let Page::Preview(i, _) = &s.page {
-                        s.current_store()?.save(s.history.last(), *i.clone())?;
-                        s.reload(cx)?
-                    }
-                    Ok(())
-                })).child(nav).child(muted("発注なし"))
-                .child(button("入力に戻る",cx,|s,_|{
-                    s.page=if s.state.holdings{Page::Holdings}else{Page::Edit};
-                    Ok(())
-                }))
-                    .when(!self.error.is_empty(),|bar|bar.child(button("変更を破棄して再読み込み",cx,|s,cx|s.reload(cx))))
-                    ;
+                nav = line()
+                    .child(button("履歴に保存", cx, |s, cx| {
+                        if let Page::Preview(i, _) = &s.page {
+                            s.current_store()?.save(s.history.last(), *i.clone())?;
+                            s.reload(cx)?
+                        }
+                        Ok(())
+                    }))
+                    .child(nav)
+                    .child(muted("発注なし"))
+                    .child(button("入力に戻る", cx, |s, _| {
+                        s.page = if s.state.holdings {
+                            Page::Holdings
+                        } else {
+                            Page::Edit
+                        };
+                        Ok(())
+                    }))
+                    .when(!self.error.is_empty(), |bar| {
+                        bar.child(button("変更を破棄して再読み込み", cx, |s, cx| s.reload(cx)))
+                    });
                 (2, detail(i, r, narrow))
             }
             Page::Detail(n) => {
                 let s = &self.history[*n].snapshot;
-                nav = nav.child(button("履歴一覧",cx,|s,_|{s.navigate(4);Ok(())}))
+                nav = nav
+                    .child(button("履歴一覧", cx, |s, _| {
+                        s.navigate(4);
+                        Ok(())
+                    }))
                     .child(format!("{}　記録 #{}", s.as_of, s.revision));
                 (3, detail(&s.input, &s.report, narrow))
             }
             Page::History => {
-                if !dirty {nav=nav.child(button("再読み込み",cx,|s,cx|s.reload(cx)));}
+                if !dirty {
+                    nav = nav.child(button("再読み込み", cx, |s, cx| s.reload(cx)));
+                }
                 let max = self
                     .history
                     .iter()
                     .map(|e| e.snapshot.report.total)
                     .max()
                     .unwrap();
-                let mut view=card().child(title("総資産の推移")).child(muted("日付から当時の配分と売買額を確認できます。"));
+                let mut view = card()
+                    .child(title("総資産の推移"))
+                    .child(muted("日付から当時の配分と売買額を確認できます。"));
                 for (n, e) in self.history.iter().enumerate().rev() {
                     let snap = &e.snapshot;
                     view = view.child(

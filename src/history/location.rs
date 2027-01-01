@@ -84,8 +84,7 @@ impl Store {
     pub fn open(demo: bool) -> Result<Self> {
         Self::at(Directory::base()?, demo)
     }
-    fn at(base: Directory, demo: bool) -> Result<Self> {
-        base.1.lock()?;
+    fn settings(base: &Directory, demo: bool) -> Result<Vec<String>> {
         base.check_location()?;
         let name = mode(demo);
         let prefix = format!("{name}-location-");
@@ -101,6 +100,27 @@ impl Store {
                 "保存先の設定が欠落しています"
             );
         }
+        // Receipts prevent silently resuming an older copy after a settings file is lost.
+        let receipt = format!("{name}-receipt-");
+        for file in base
+            .names()?
+            .into_iter()
+            .filter(|f| f.starts_with(&receipt))
+        {
+            let index = file[receipt.len()..]
+                .parse::<usize>()
+                .context("保存先の世代が不正です")?;
+            ensure!(
+                index > 0 && index <= files.len() && file == format!("{receipt}{index:012}"),
+                "保存先の設定が欠落しています"
+            );
+        }
+        Ok(files)
+    }
+    fn at(base: Directory, demo: bool) -> Result<Self> {
+        base.1.lock()?;
+        let name = mode(demo);
+        let files = Self::settings(&base, demo)?;
         let generation = files.len();
         let (active, location) = if let Some(file) = files.last() {
             let bytes = base.read_setting(file)?;
@@ -131,13 +151,15 @@ impl Store {
                 None,
             )
         };
-        Ok(Self {
+        let store = Self {
             base,
             active,
             demo,
             generation,
             location,
-        })
+        };
+        store.verify_location()?;
+        Ok(store)
     }
     pub fn folder(demo: bool) -> &'static str {
         if demo {
@@ -149,7 +171,30 @@ impl Store {
     pub fn path(&self) -> &Path {
         &self.active.0
     }
+    fn verify_location(&self) -> Result<()> {
+        let files = Self::settings(&self.base, self.demo)?;
+        ensure!(
+            files.len() == self.generation,
+            "保存先が変わりました。再読み込みしてください"
+        );
+        self.active.check_location()?;
+        if let Some(loc) = &self.location {
+            let bytes = serde_json::to_vec(loc)?;
+            ensure!(
+                self.base.read_setting(&files[self.generation - 1])? == bytes
+                    && self.active.read_setting(MARKER)? == bytes,
+                "保存先が変更されました"
+            );
+        } else {
+            ensure!(
+                matches!(self.path().join(MARKER).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound),
+                "別の保存先が混在しています"
+            );
+        }
+        Ok(())
+    }
     pub fn load(&self) -> Result<Vec<Entry>> {
+        self.verify_location()?;
         let entries = self.active.load()?;
         if let Some(loc) = &self.location {
             ensure!(
@@ -164,7 +209,7 @@ impl Store {
         self.load()?;
         self.active.save(expected, input)
     }
-    pub fn relocate(&self, parent: &Path, expected: &[Entry]) -> Result<PathBuf> {
+    pub fn relocate(self, parent: &Path, expected: &[Entry]) -> Result<PathBuf> {
         let parent = Directory::existing(parent.to_owned())?;
         ensure!(!parent.0.starts_with(&self.base.0) && parent.0.ancestors().all(|p|matches!(p.join(MARKER).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)),"既存の保存先の外を選んでください");
         let entries = self.load()?;
@@ -206,6 +251,16 @@ impl Store {
                 &bytes,
             )
             .context("切替結果を確認できません。再読み込みしてください")?;
+        self.base
+            .publish(
+                &format!("{}-receipt-{generation:012}", mode(self.demo)),
+                b"committed",
+            )
+            .context("切替後の確認が必要です。再読み込みしてください")?;
+        ensure!(
+            dest.load()? == entries && dest.read_setting(MARKER)? == bytes,
+            "切替後の照合に失敗しました。再読み込みしてください"
+        );
         Ok(dest.0)
     }
 }
@@ -220,17 +275,56 @@ fn switch_and_reopen() {
     let s = open(true).unwrap();
     let e = s.save(None, sample()).unwrap();
     assert!(s.relocate(&parent, &[]).is_err());
+    let s = open(true).unwrap();
     let old = s.path().to_owned();
     let path = s.relocate(&parent, std::slice::from_ref(&e)).unwrap();
-    drop(s);
     assert!(open(false).unwrap().load().unwrap().is_empty());
     let s = open(true).unwrap();
     assert_eq!(s.path(), path);
     assert!(s.relocate(&parent, std::slice::from_ref(&e)).is_err());
+    let s = open(true).unwrap();
     s.save(Some(&e), sample()).unwrap();
     drop(s);
     assert_eq!(open(true).unwrap().load().unwrap().len(), 2);
     assert_eq!(Directory::existing(old).unwrap().load().unwrap(), [e]);
+    let config = base.join("demo-location-000000000001");
+    let contents = std::fs::read(&config).unwrap();
+    std::fs::rename(&config, base.join("missing")).unwrap();
+    assert!(open(true).is_err());
+    std::fs::write(&config, "bad").unwrap();
+    assert!(open(true).is_err());
+    std::fs::write(&config, contents).unwrap();
+    assert_eq!(open(true).unwrap().load().unwrap().len(), 2);
     std::fs::write(path.join(MARKER), "bad").unwrap();
     assert!(open(true).is_err());
+}
+
+#[test]
+fn refuse_collisions_links_git_and_corrupt_source() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    let base = parent.join("base");
+    std::fs::create_dir(&base).unwrap();
+    let open = || Store::at(Directory::existing(base.clone()).unwrap(), false).unwrap();
+    let old = open().path().to_owned();
+    let e = open().save(None, sample()).unwrap();
+    let switch = |p: &Path| open().relocate(p, std::slice::from_ref(&e));
+    let child = parent.join(Store::folder(false));
+    std::fs::write(&child, b"keep").unwrap();
+    assert!(switch(&parent).is_err());
+    assert_eq!(std::fs::read(&child).unwrap(), b"keep");
+    assert!(switch(&old).is_err());
+    let other = parent.join("other");
+    std::fs::create_dir(&other).unwrap();
+    symlink(&other, parent.join("alias")).unwrap();
+    assert!(switch(&parent.join("alias")).is_err());
+    std::fs::create_dir(other.join(".git")).unwrap();
+    assert!(switch(&other).is_err());
+    let empty = parent.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::write(old.join("000000000001.json"), b"bad").unwrap();
+    assert!(switch(&empty).is_err());
+    assert!(std::fs::read_dir(&empty).unwrap().next().is_none());
+    assert_eq!(open().path(), old);
 }
