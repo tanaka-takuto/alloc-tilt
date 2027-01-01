@@ -186,3 +186,20 @@ fn invisible_unicode_is_not_a_source() {
         assert!(input.calculate(today()).is_err());
     }
 }
+#[test]
+fn visible_source_and_index_identity() {
+    for c in [
+        '\u{fff9}', '\u{fffa}', '\u{fffb}', '\u{fffc}', '\u{2800}', '\u{0600}',
+    ] {
+        let mut i = sample();
+        i.plan.assets[1].index.push(c);
+        assert!(i.calculate(today()).is_err());
+        let mut i = sample();
+        i.data.source = c.to_string();
+        assert!(i.calculate(today()).is_err());
+    }
+    let mut i = sample();
+    i.data.source = "架空\u{fe0f}".into();
+    i.data.markets[0].ath_source = "資料\u{e0100}".into();
+    i.calculate(today()).unwrap();
+}

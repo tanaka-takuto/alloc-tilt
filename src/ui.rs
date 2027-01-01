@@ -59,6 +59,7 @@ fn button(
     let label = label.into();
     div()
         .id(label.clone())
+        .debug_selector(|| label.to_string())
         .cursor_pointer()
         .px_4()
         .py_2()
@@ -67,10 +68,12 @@ fn button(
         .hover(|v| v.bg(rgb(0x084e49)))
         .text_color(rgb(0xffffff))
         .child(label)
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+            if event.click_count() > 1 {
+                return;
+            }
             this.error.clear();
             if let Err(e) = action(this, cx) {
-                this.page = Page::Unavailable;
                 this.error = format!("{e:#}")
             }
             cx.notify();
@@ -86,6 +89,7 @@ impl Dashboard {
             error: String::new(),
         };
         if let Err(e) = this.reload(cx) {
+            this.page = Page::Unavailable;
             this.error = format!("{e:#}")
         }
         this
@@ -395,7 +399,8 @@ impl Render for Dashboard {
             }
             Page::Preview(i, r) => {
                 nav = nav
-                    .child(button("履歴に保存", cx, |s, cx| {
+                    .child(div().w(px(138.)).child("保存前の確認"))
+.child(button("履歴に保存", cx, |s, cx| {
                         if let Page::Preview(i, _) = &s.page {
                             Store::open(s.demo)?.save(s.history.last(), *i.clone())?;
                             s.reload(cx)?
@@ -407,7 +412,7 @@ impl Render for Dashboard {
                         Ok(())
                     }))
                     .when(!self.error.is_empty(),|bar|bar.child(button("変更を破棄して再読み込み",cx,|s,cx|s.reload(cx))))
-                    .child("保存前の確認");
+                    ;
                 (2, detail(i, r))
             }
             Page::Detail(n) => {
@@ -500,7 +505,82 @@ impl Render for Dashboard {
                     .id(("body", key as usize))
                     .flex_1()
                     .overflow_scroll()
+                    .when(key == 1, |d| {
+                        d.track_scroll(&self.form.scroll)
+                            .on_action(cx.listener(|s, _: &crate::field::Tab, w, cx| {
+                                w.focus_next(cx);
+                                s.form.reveal_focus(w, cx);
+                                cx.notify()
+                            }))
+                            .on_action(cx.listener(|s, _: &crate::field::Prev, w, cx| {
+                                w.focus_prev(cx);
+                                s.form.reveal_focus(w, cx);
+                                cx.notify()
+                            }))
+                    })
                     .child(div().min_w(px(1020.)).p_5().child(body)),
             )
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn operation_flow(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        Dashboard {
+            demo: true,
+            history: vec![],
+            form: Form::new(None, cx),
+            page: Page::Start,
+            error: String::new(),
+        }
+    });
+    fn click(cx: &mut gpui::VisualTestContext, label: &'static str) {
+        let b = cx
+            .debug_bounds(label)
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let mut p = b.center();
+        if label == "現金残高（円）" {
+            p.y = b.bottom() - px(12.);
+        }
+        cx.simulate_click(p, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+    click(cx, "架空の設定を試す");
+    click(cx, "現金残高（円）");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("x");
+    click(cx, "計算して確認");
+    view.read_with(cx, |s, _| {
+        assert!(matches!(s.page, Page::Edit), "{}", s.error)
+    });
+    click(cx, "現金残高（円）");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("240000");
+    let previous = cx.debug_bounds("計算して確認").unwrap().center();
+    click(cx, "計算して確認");
+    view.read_with(cx, |s, _| {
+        assert!(
+            matches!(&s.page,Page::Preview(_,r) if r.total==1040000),
+            "{}",
+            s.error
+        )
+    });
+    assert!(!cx.debug_bounds("履歴に保存").unwrap().contains(&previous));
+    cx.simulate_click(previous, gpui::Modifiers::default());
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(matches!(s.page, Page::Preview(..)) && s.history.is_empty())
+    });
+    click(cx, "入力に戻る");
+    view.read_with(cx, |s, cx| {
+        assert_eq!(s.form.read(cx).unwrap().data.cash, 240000)
+    });
+
+    click(cx, "現金残高（円）");
+    for _ in 0..28 {
+        cx.simulate_keystrokes("tab");
+    }
+    view.read_with(cx, |s, _| assert!(s.form.scroll.offset().y < px(0.)));
 }

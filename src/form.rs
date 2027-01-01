@@ -1,7 +1,7 @@
 use crate::field::{TextInput, field};
 use alloc_tilt::*;
 use anyhow::{Context, Result, ensure};
-use gpui::{App, Div, Entity, div, prelude::*, px, rgb};
+use gpui::{App, Div, Entity, Focusable, div, prelude::*, px, rgb};
 
 pub fn percent(bp: u64) -> String {
     format!("{}.{:02}", bp / 100, bp % 100)
@@ -53,6 +53,7 @@ impl<const N: usize> Fields<N> {
                 div()
                     .flex()
                     .flex_col()
+                    .debug_selector(|| label.to_string())
                     .w(px(if label.starts_with('段') { 480. } else { 232. }))
                     .gap_1()
                     .child(div().text_sm().text_color(rgb(0x426367)).child(label))
@@ -61,14 +62,44 @@ impl<const N: usize> Fields<N> {
     }
 }
 pub struct Form {
+    pub scroll: gpui::ScrollHandle,
     pub account: Fields<5>,
     pub assets: Vec<Fields<11>>,
     pub products: Vec<Fields<7>>,
 }
 impl Form {
+    pub fn reveal_focus(&self, w: &gpui::Window, cx: &App) {
+        let fields = self
+            .account
+            .0
+            .iter()
+            .chain(self.assets.iter().flat_map(|row| row.0.iter()))
+            .chain(self.products.iter().flat_map(|row| row.0.iter()));
+        let Some(b) = fields
+            .filter_map(|field| {
+                let f = field.read(cx);
+                f.focus_handle(cx)
+                    .is_focused(w)
+                    .then_some(f.last_bounds)
+                    .flatten()
+            })
+            .next()
+        else {
+            return;
+        };
+        let viewport = self.scroll.bounds();
+        let mut offset = self.scroll.offset();
+        offset.y += (viewport.top() + px(42.) - b.top()).max(px(0.))
+            + (viewport.bottom() - px(14.) - b.bottom()).min(px(0.));
+        offset.x += (viewport.left() + px(10.) - b.left()).max(px(0.))
+            + (viewport.right() - px(10.) - b.right()).min(px(0.));
+        self.scroll.set_offset(offset);
+    }
+
     pub fn new(i: Option<&Input>, cx: &mut App) -> Self {
         let Some(i) = i else {
             let mut f = Self {
+                scroll: Default::default(),
                 account: Fields::new(
                     [
                         "".into(),
@@ -148,6 +179,7 @@ impl Form {
             })
             .collect();
         Self {
+            scroll: Default::default(),
             account,
             assets,
             products,

@@ -65,10 +65,26 @@ fn name_key(s: &str) -> String {
         .into_owned()
 }
 fn label(s: &str) -> Result<()> {
+    use icu_properties::{CodePointMapData, props::GeneralCategory as Category};
+    let categories = CodePointMapData::<Category>::new();
     ensure!(
         !s.is_empty()
             && s.trim() == s
-            && !s.contains(char::is_control)
+            && !s.contains(['\u{2800}', '\u{fffc}'])
+            && !s.chars().any(|c| matches!(
+                categories.get(c),
+                Category::Format
+                    | Category::Control
+                    | Category::PrivateUse
+                    | Category::Unassigned
+                    | Category::LineSeparator
+                    | Category::ParagraphSeparator
+            ))
+            && s.chars().any(|c| !c.is_whitespace()
+                && !matches!(
+                    categories.get(c),
+                    Category::NonspacingMark | Category::EnclosingMark | Category::SpacingMark
+                ))
             && !s.chars().any(|c| icu_properties::CodePointSetData::new::<
                 icu_properties::props::DefaultIgnorableCodePoint,
             >()
@@ -78,8 +94,17 @@ fn label(s: &str) -> Result<()> {
     );
     Ok(())
 }
+fn source_label(s: &str) -> Result<()> {
+    // Older records may contain text or emoji presentation selectors.
+    let visible: String = s
+        .chars()
+        .filter(|c| !matches!(c,'\u{fe00}'..='\u{fe0f}'|'\u{e0100}'..='\u{e01ef}'))
+        .collect();
+    ensure!(s.chars().count() <= 100, "取得元は100文字以内です");
+    label(&visible)
+}
 fn fresh(s: &str, source: &str, as_of: Date) -> Result<Date> {
-    label(source)?;
+    source_label(source)?;
     let d = parse(s)?;
     ensure!(
         (0..=7).contains(&(as_of - d).whole_days()),
@@ -154,7 +179,8 @@ impl Input {
                     .with_context(|| format!("{} の市場データが必要です", number))?;
                 let d = fresh(&m.date, &m.source, as_of)
                     .with_context(|| format!("{number} の現在値の日付・取得元"))?;
-                label(&m.ath_source).with_context(|| format!("{number} の最高値の取得元"))?;
+                source_label(&m.ath_source)
+                    .with_context(|| format!("{number} の最高値の取得元"))?;
                 ensure!(
                     m.price > 0
                         && m.price <= m.ath

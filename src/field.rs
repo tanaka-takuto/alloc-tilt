@@ -40,7 +40,7 @@ pub struct TextInput {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
-    last_bounds: Option<Bounds<Pixels>>,
+    pub(crate) last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
 }
 
@@ -662,8 +662,6 @@ impl Render for TextInput {
             .border_color(rgb(0xbacbcc))
             .rounded_md()
             .focus(|el| el.border_color(rgb(0x078675)))
-            .on_action(|_: &Tab, w, cx| w.focus_next(cx))
-            .on_action(|_: &Prev, w, cx| w.focus_prev(cx))
             .line_height(px(24.))
             .text_size(px(15.))
             .child(
