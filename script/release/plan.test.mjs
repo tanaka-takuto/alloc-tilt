@@ -97,3 +97,39 @@ esac
   assert.throws(() => run("moved"));
   assert.doesNotMatch(readFileSync(join(dir, "calls"), "utf8"), /release upload|release edit/);
 });
+
+test("release environment must exist and restrict reviewers and deployment refs", t => {
+  const dir = mkdtempSync(join(tmpdir(), "alloc-guard-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "gh"), `#!/bin/bash
+case "$2" in
+  */release) echo "$ENVIRONMENT" ;;
+  */deployment-branch-policies*) echo "$POLICIES" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  const protectedEnv = { deployment_branch_policy: { custom_branch_policies: true },
+    protection_rules: [{ type: "required_reviewers", reviewers: [{ type: "User" }] }] };
+  const main = { type: "branch", name: "main" };
+  const tag = { type: "tag", name: "v*" };
+  const check = (env, rules, ref = "refs/heads/main") => execFileSync("script/release/environment.sh", {
+    env: { PATH: dir + ":" + process.env.PATH, GITHUB_REF: ref, GITHUB_REPOSITORY: "test/fixture",
+      ENVIRONMENT: JSON.stringify(env), POLICIES: JSON.stringify({total_count: rules.length, branch_policies: rules}) }
+  });
+  assert.throws(() => check({}, [main]));
+  assert.throws(() => check({ ...protectedEnv, protection_rules: [] }, [main]));
+  assert.throws(() => check(protectedEnv, [main, { type: "branch", name: "*" }]));
+  assert.throws(() => check(protectedEnv, [main], "refs/tags/v1.0.0"));
+  check(protectedEnv, [main]);
+  check(protectedEnv, [tag, main], "refs/tags/v1.0.0");
+});
+
+test("missing signing seed cannot produce a feed or reach Sparkle", t => {
+  const dir = mkdtempSync(join(tmpdir(), "alloc-no-key-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.throws(() => execFileSync("script/release/sign.sh",
+    [join(dir, "app.zip"), "0.1.0", "test", "https://example.invalid/fixture.zip"],
+    { env: { PATH: process.env.PATH }, stdio: "pipe" }),
+    err => err.stderr.toString().includes("Missing or invalid Sparkle seed"));
+  assert.throws(() => readFileSync(join(dir, "appcast.xml")), { code: "ENOENT" });
+});

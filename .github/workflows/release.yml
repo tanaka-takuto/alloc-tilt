@@ -15,6 +15,7 @@ jobs:
     if: github.event_name == 'push' && !github.event.deleted
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -28,6 +29,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node script/release/plan.mjs
+      - name: Require a protected release environment
+        if: steps.plan.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/release/environment.sh
   release:
     needs: plan
     if: needs.plan.outputs.tag != ''
@@ -53,9 +59,14 @@ jobs:
           current=$(node script/release/plan.mjs)
           [[ "$current" == "$TAG" ]]
       - name: Validate tag and key format
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY != '' }}
         run: |
+          if [[ "$HAS_SIGNING_KEY" != true || ! "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "::error::Set the release environment signing key and public key, then rerun all jobs."
+            exit 1
+          fi
           [[ "$(uname -m)" == arm64 ]]
-          [[ "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]
           node script/release/plan.mjs stamp
           version=$(script/release/version.sh "$TAG")
           echo "VERSION=$version" >> "$GITHUB_ENV"
