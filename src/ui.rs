@@ -1004,7 +1004,8 @@ impl Render for Dashboard {
             Page::Preview(..) => 6,
             Page::Unavailable => 7,
         };
-        let mut nav = line().child(title(LABELS[active]));
+        let mut nav = line()
+            .child(title(LABELS[active]).when(editing, |t| t.min_w(px(140.)).flex_shrink_0()));
         if dirty {
             nav = nav.child(div().text_color(rgb(0x994114)).child("下書きあり"));
         }
@@ -1543,4 +1544,40 @@ fn refresh_keeps_draft_but_never_rebases_it(cx: &mut gpui::TestAppContext) {
             13599
         );
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn calculate_and_save_never_overlap(cx: &mut gpui::TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let form = Form::new(Some(&sample()), cx);
+        let original = form.values(cx);
+        Dashboard {
+            demo: false,
+            history: vec![],
+            form,
+            page: Page::Holdings,
+            error: String::new(),
+            state: Session {
+                original,
+                holdings: true,
+                ..Default::default()
+            },
+        }
+    });
+    for width in [640., 720., 900., 1100., 1380.] {
+        cx.simulate_resize(gpui::size(px(width), px(780.)));
+        cx.run_until_parked();
+        let calculate = cx.debug_bounds("計算して確認").unwrap();
+        cx.simulate_click(calculate.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let save = cx.debug_bounds("履歴に保存").unwrap();
+        assert!(
+            !save.intersects(&calculate),
+            "width {width}: {save:?} {calculate:?}"
+        );
+        let back = cx.debug_bounds("入力に戻る").unwrap().center();
+        cx.simulate_click(back, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
 }
