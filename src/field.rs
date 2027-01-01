@@ -35,6 +35,7 @@ actions!(
 pub struct TextInput {
     focus_handle: FocusHandle,
     pub content: SharedString,
+    pub edited_on: Option<String>,
     placeholder: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -344,6 +345,12 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        self.edited_on = Some(
+            time::OffsetDateTime::now_local()
+                .map(|v| v.date().to_string())
+                .unwrap_or_default(),
+        );
+        cx.refresh_windows();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -368,6 +375,12 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        self.edited_on = Some(
+            time::OffsetDateTime::now_local()
+                .map(|v| v.date().to_string())
+                .unwrap_or_default(),
+        );
+        cx.refresh_windows();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -704,6 +717,7 @@ pub fn field(value: String, cx: &mut App) -> Entity<TextInput> {
     cx.new(|cx| TextInput {
         focus_handle: cx.focus_handle().tab_stop(true),
         content: value.into(),
+        edited_on: None,
         placeholder: "".into(),
         selected_range: 0..0,
         selection_reversed: false,

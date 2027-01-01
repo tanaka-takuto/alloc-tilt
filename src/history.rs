@@ -270,7 +270,7 @@ impl Input {
                 );
             }
         }
-        for a in &self.plan.assets {
+        for (number, a) in self.plan.assets.iter().enumerate() {
             let key = name_key(&a.name);
             let index = name_key(&a.index);
             if old
@@ -292,7 +292,7 @@ impl Input {
                                         && m.date == prev.date
                                         && m.date == today().to_string())
                         },
-                    "指数の日付・最高値が前回と矛盾しています"
+                    "資産 {number} の現在値の日付・最高値・最高値の日付が前回と矛盾しています"
                 );
             }
         }

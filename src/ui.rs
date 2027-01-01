@@ -108,13 +108,84 @@ impl Dashboard {
         };
         Ok(())
     }
+    fn allocation_panel(&self, cx: &App) -> Div {
+        let allocations = self.form.allocations(cx);
+        let sum: u64 = allocations.iter().filter_map(|(_, v)| *v).sum();
+        let incomplete = allocations.iter().any(|(_, v)| v.is_none());
+        let status = if incomplete {
+            "入力待ち・要確認".to_string()
+        } else if sum < FULL {
+            format!("不足 {}%", percent(FULL - sum))
+        } else if sum > FULL {
+            format!("超過 {}%", percent(sum - FULL))
+        } else {
+            "設定済み".into()
+        };
+        let report = self.form.read(cx).ok().and_then(|input| {
+            input.check_update(self.history.last()).ok()?;
+            input.calculate(today()).ok()
+        });
+        let mut bars = stack()
+            .flex_shrink_1()
+            .min_h_0()
+            .id("allocations")
+            .overflow_y_scroll();
+        for (n, (name, bp)) in allocations.into_iter().enumerate() {
+            let label = bp
+                .map(|v| format!("{}%", percent(v)))
+                .unwrap_or_else(|| "未確定".into());
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .flex_shrink_0()
+                .child(div().child(format!("{name}　{label}")))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(9.))
+                        .rounded_md()
+                        .bg(rgb(0xdbe5e5))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_md()
+                                .bg(rgb(0x116c63))
+                                .w(relative(bp.unwrap_or(0) as f32 / FULL as f32)),
+                        ),
+                );
+            if let Some(r) = report.as_ref().and_then(|r| r.rows.get(n)) {
+                row = row.child(muted(format!(
+                    "現在 {}%　動的 {}%",
+                    percent(r.current_bp),
+                    percent(r.target_bp)
+                )));
+            }
+            bars = bars.child(row);
+        }
+        card()
+            .min_h_0()
+            .gap_2()
+            .child(title("基本配分"))
+            .child(
+                div()
+                    .debug_selector(|| format!("合計 {}", percent(sum)))
+                    .text_color(rgb(if sum == FULL && !incomplete {
+                        0x096e63
+                    } else {
+                        0xa23d24
+                    }))
+                    .child(format!("合計 {}%　{status}", percent(sum))),
+            )
+            .child(bars)
+    }
     fn edit(&self, cx: &mut Context<Self>) -> Div {
         let account = card()
 .child(title("1　現金と基本配分"))
 .child(muted("日付は YYYY-MM-DD。基本配分の合計を現金込みで100%にします。原資には「現金」または資産名を入力します。"))
 .child(self.form.account.render(["現金残高（円）","残高・数量の確認日","保有状況の取得元","現金の基本配分（%）","上乗せの原資"]));
         let mut view=stack().child(account)
- .child(title("2　資産と下落時のルール")).child(muted("例　10=2, 20=5 は10%下落で2ポイント、20%下落で合計5ポイント追加。上乗せしない資産と原資は空欄。指数は現在値と最高値を同じ尺度の整数で入力します。"));
+ .child(title("2　資産と下落時のルール")).child(muted("例　10=2, 20=5 は10%下落で2ポイント、20%下落で合計5ポイント追加。上乗せしない資産と原資は空欄。指数は現在値と最高値を同じ尺度の整数で入力します。現在値と基準価額は入力日に自動で日付が付きます。"));
         for (n, f) in self.form.assets.iter().enumerate() {
             view = view.child(
                 card()
@@ -132,21 +203,64 @@ impl Dashboard {
                         "基本配分（%）",
                         "配分上限（%）",
                         "現在値",
-                        "現在値の日付",
                         "現在値の取得元",
                         "過去最高値（ATH）",
                         "最高値の日付",
                         "最高値の取得元",
                         "段階別ルール（下落率%=上乗せポイント）",
-                    ])),
+                    ]))
+                    .child(muted(price_day("現在値", f.price_date(4, cx)))),
             )
         }
         let add = button("＋ 資産を追加", cx, |s, cx| {
             s.form.add_asset(cx);
             Ok(())
         });
-        view=view.child(line().child(add)).child(title("3　商品と保有数量")).child(muted("所属資産には上の資産名を入力します。1万口あたりの基準価額なら基準口数は10000です。"));
+        view = view
+            .child(line().child(add))
+            .child(title("3　商品と保有数量"))
+            .child(muted(
+                "登録した資産から所属先を選びます。1万口あたりの基準価額なら基準口数は10000です。",
+            ));
         for (n, f) in self.form.products.iter().enumerate() {
+            let selected = self
+                .form
+                .asset_name(f.selected, cx)
+                .unwrap_or_else(|| "未選択".into());
+            let mut picker = line().child(format!("所属資産　{selected}")).child(button(
+                format!("商品 {} の所属を選択", n + 1),
+                cx,
+                move |s, _| {
+                    for (index, p) in s.form.products.iter_mut().enumerate() {
+                        p.picking = index == n && !p.picking;
+                    }
+                    Ok(())
+                },
+            ));
+            if f.picking {
+                let mut options = 0;
+                for (index, a) in self.form.assets.iter().enumerate() {
+                    let id = a.id();
+                    let name = a.text(0, cx);
+                    if name.trim().is_empty() {
+                        continue;
+                    }
+                    options += 1;
+                    picker = picker.child(button(
+                        format!("資産 {}　{name}", index + 1),
+                        cx,
+                        move |s, _| {
+                            let p = &mut s.form.products[n];
+                            p.selected = Some(id);
+                            p.picking = false;
+                            Ok(())
+                        },
+                    ));
+                }
+                if options == 0 {
+                    picker = picker.child("先に資産名を入力してください")
+                }
+            }
             view = view.child(
                 card()
                     .child(line().child(title(format!("商品 {}", n + 1))).child(button(
@@ -159,13 +273,13 @@ impl Dashboard {
                     )))
                     .child(f.render([
                         "商品名",
-                        "所属資産",
                         "基準口数",
                         "保有数量（口）",
                         "基準価額（円）",
-                        "基準価額の日付",
                         "基準価額の取得元",
-                    ])),
+                    ]))
+                    .child(muted(price_day("基準価額", f.price_date(3, cx))))
+                    .child(picker),
             )
         }
         view.child(line().child(button("＋ 商品を追加", cx, |s, cx| {
@@ -173,6 +287,16 @@ impl Dashboard {
             Ok(())
         })))
     }
+}
+fn price_day(label: &str, date: String) -> String {
+    format!(
+        "{label}の日付（自動）　{}",
+        if date.is_empty() {
+            "入力待ち"
+        } else {
+            &date
+        }
+    )
 }
 fn detail(i: &Input, r: &Report, narrow: bool) -> Div {
     let mut body = stack();
@@ -529,23 +653,38 @@ impl Render for Dashboard {
             })
             .child(
                 div()
-                    .id(("body", key as usize))
+                    .flex()
                     .flex_1()
-                    .overflow_scroll()
-                    .when(key == 1, |d| {
-                        d.track_scroll(&self.form.scroll)
-                            .on_action(cx.listener(|s, _: &crate::field::Tab, w, cx| {
-                                w.focus_next(cx);
-                                s.form.reveal_focus(w, cx);
-                                cx.notify()
-                            }))
-                            .on_action(cx.listener(|s, _: &crate::field::Prev, w, cx| {
-                                w.focus_prev(cx);
-                                s.form.reveal_focus(w, cx);
-                                cx.notify()
-                            }))
+                    .min_h_0()
+                    .when(narrow, |d| d.flex_col())
+                    .when(narrow && key == 1, |d| {
+                        d.child(self.allocation_panel(cx).h(px(174.)).max_h(relative(0.38)))
                     })
-                    .child(div().p_5().child(body)),
+                    .child(
+                        div()
+                            .id(("body", key as usize))
+                            .min_w_0()
+                            .min_h_0()
+                            .flex_1()
+                            .overflow_scroll()
+                            .when(key == 1, |d| {
+                                d.track_scroll(&self.form.scroll)
+                                    .on_action(cx.listener(|s, _: &crate::field::Tab, w, cx| {
+                                        w.focus_next(cx);
+                                        s.form.reveal_focus(w, cx);
+                                        cx.notify()
+                                    }))
+                                    .on_action(cx.listener(|s, _: &crate::field::Prev, w, cx| {
+                                        w.focus_prev(cx);
+                                        s.form.reveal_focus(w, cx);
+                                        cx.notify()
+                                    }))
+                            })
+                            .child(div().p_5().child(body)),
+                    )
+                    .when(!narrow && key == 1, |d| {
+                        d.child(self.allocation_panel(cx).w(px(290.)).my_5().mr_5())
+                    }),
             )
     }
 }
@@ -568,13 +707,24 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
             .debug_bounds(label)
             .unwrap_or_else(|| panic!("missing {label}"));
         let mut p = b.center();
-        if label == "現金残高（円）" {
+        if matches!(label, "現金残高（円）" | "現金の基本配分（%）") {
             p.y = b.bottom() - px(12.);
         }
         cx.simulate_click(p, gpui::Modifiers::default());
         cx.run_until_parked();
     }
     click(cx, "架空の設定を試す");
+    for (value, total) in [
+        ("15", "合計 95.00"),
+        ("31", "合計 111.00"),
+        ("20", "合計 100.00"),
+    ] {
+        click(cx, "現金の基本配分（%）");
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(value);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(total).is_some(), "{total}");
+    }
     click(cx, "現金残高（円）");
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("x");

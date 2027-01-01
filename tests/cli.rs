@@ -84,9 +84,9 @@ fn workflow() {
         run("--demo import", &positional, false);
     }
     assert_eq!(run("--demo template", &none, true), update);
-    let mut invalid = update.clone();
+    let mut invalid = sample.clone();
     invalid["data"]["date"] = json!("2027-02-29");
-    let error = run("--demo validate", &invalid, false);
+    let error = run("calculate", &invalid, false);
     assert!(
         error["error"]
             .as_str()

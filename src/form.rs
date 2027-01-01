@@ -36,20 +36,48 @@ fn rules(s: &str) -> Result<Vec<Step>> {
         })
         .collect()
 }
-pub struct Fields<const N: usize>([Entity<TextInput>; N]);
+pub struct Fields<const N: usize> {
+    inputs: [Entity<TextInput>; N],
+    original_date: String,
+    pub selected: Option<gpui::EntityId>,
+    pub picking: bool,
+}
 impl<const N: usize> Fields<N> {
     fn new(values: [String; N], cx: &mut App) -> Self {
-        Self(values.map(|s| field(s, cx)))
+        Self {
+            inputs: values.map(|s| field(s, cx)),
+            original_date: String::new(),
+            selected: None,
+            picking: false,
+        }
+    }
+    pub fn id(&self) -> gpui::EntityId {
+        self.inputs[0].entity_id()
+    }
+    pub fn text(&self, index: usize, cx: &App) -> String {
+        self.inputs[index].read(cx).content.to_string()
+    }
+    pub fn price_date(&self, index: usize, cx: &App) -> String {
+        let field = self.inputs[index].read(cx);
+        if field.content.is_empty() {
+            return String::new();
+        }
+        field
+            .edited_on
+            .clone()
+            .unwrap_or_else(|| self.original_date.clone())
     }
     fn read(&self, cx: &App) -> [String; N] {
-        self.0.each_ref().map(|e| e.read(cx).content.to_string())
+        self.inputs
+            .each_ref()
+            .map(|e| e.read(cx).content.to_string())
     }
     pub fn render(&self, labels: [&'static str; N]) -> Div {
         div()
             .flex()
             .flex_wrap()
             .gap_3()
-            .children(self.0.iter().zip(labels).map(|(f, label)| {
+            .children(self.inputs.iter().zip(labels).map(|(f, label)| {
                 div()
                     .flex()
                     .flex_col()
@@ -64,17 +92,17 @@ impl<const N: usize> Fields<N> {
 pub struct Form {
     pub scroll: gpui::ScrollHandle,
     pub account: Fields<5>,
-    pub assets: Vec<Fields<11>>,
-    pub products: Vec<Fields<7>>,
+    pub assets: Vec<Fields<10>>,
+    pub products: Vec<Fields<5>>,
 }
 impl Form {
     pub fn reveal_focus(&self, w: &gpui::Window, cx: &App) {
         let fields = self
             .account
-            .0
+            .inputs
             .iter()
-            .chain(self.assets.iter().flat_map(|row| row.0.iter()))
-            .chain(self.products.iter().flat_map(|row| row.0.iter()));
+            .chain(self.assets.iter().flat_map(|row| row.inputs.iter()))
+            .chain(self.products.iter().flat_map(|row| row.inputs.iter()));
         let Some(b) = fields
             .filter_map(|field| {
                 let f = field.read(cx);
@@ -129,21 +157,20 @@ impl Form {
             ],
             cx,
         );
-        let assets = i
+        let assets: Vec<Fields<10>> = i
             .plan
             .assets
             .iter()
             .filter(|a| a.name != CASH)
             .map(|a| {
                 let m = data.markets.iter().find(|m| m.asset == a.name).unwrap();
-                Fields::new(
+                let mut row = Fields::new(
                     [
                         a.name.clone(),
                         a.index.clone(),
                         percent(a.base_bp),
                         percent(a.cap_bp),
                         m.price.to_string(),
-                        m.date.clone(),
                         m.source.clone(),
                         m.ath.to_string(),
                         m.ath_date.clone(),
@@ -155,7 +182,9 @@ impl Form {
                             .join(", "),
                     ],
                     cx,
-                )
+                );
+                row.original_date = m.date.clone();
+                row
             })
             .collect();
         let products = i
@@ -164,18 +193,22 @@ impl Form {
             .iter()
             .map(|p| {
                 let h = data.holdings.iter().find(|h| h.product == p.name).unwrap();
-                Fields::new(
+                let mut row = Fields::new(
                     [
                         p.name.clone(),
-                        p.asset.clone(),
                         p.unit.to_string(),
                         h.quantity.to_string(),
                         h.nav.to_string(),
-                        h.date.clone(),
                         h.source.clone(),
                     ],
                     cx,
-                )
+                );
+                row.original_date = h.date.clone();
+                row.selected = assets
+                    .iter()
+                    .find(|a| a.text(0, cx) == p.asset)
+                    .map(Fields::id);
+                row
             })
             .collect();
         Self {
@@ -186,14 +219,34 @@ impl Form {
         }
     }
     pub fn add_asset(&mut self, cx: &mut App) {
-        let mut values: [String; 11] = Default::default();
-        values[5] = today().to_string();
+        let values = Default::default();
         self.assets.push(Fields::new(values, cx))
     }
     pub fn add_product(&mut self, cx: &mut App) {
-        let mut values: [String; 7] = Default::default();
-        values[5] = today().to_string();
+        let values = Default::default();
         self.products.push(Fields::new(values, cx))
+    }
+    pub fn asset_name(&self, id: Option<gpui::EntityId>, cx: &App) -> Option<String> {
+        self.assets
+            .iter()
+            .find(|a| Some(a.id()) == id)
+            .map(|a| a.text(0, cx))
+            .filter(|v| !v.trim().is_empty())
+    }
+    pub fn allocations(&self, cx: &App) -> Vec<(String, Option<u64>)> {
+        std::iter::once((CASH.to_string(), bp(&self.account.text(3, cx)).ok()))
+            .chain(self.assets.iter().enumerate().map(|(i, a)| {
+                let name = a.text(0, cx);
+                (
+                    if name.trim().is_empty() {
+                        format!("資産 {}", i + 1)
+                    } else {
+                        name
+                    },
+                    bp(&a.text(2, cx)).ok(),
+                )
+            }))
+            .collect()
     }
     pub fn read(&self, cx: &App) -> Result<Input> {
         let [cash, date, source, base, funding] = self.account.read(cx);
@@ -224,7 +277,6 @@ impl Form {
                 base,
                 cap,
                 price,
-                date,
                 source,
                 ath,
                 ath_date,
@@ -232,6 +284,7 @@ impl Form {
                 steps,
             ] = row.read(cx);
             let number = n + 1;
+            let date = row.price_date(4, cx);
             data.markets.push(Market {
                 asset: name.clone(),
                 price: price
@@ -255,7 +308,11 @@ impl Form {
         }
         for (n, row) in self.products.iter().enumerate() {
             let number = n + 1;
-            let [name, asset, unit, quantity, nav, date, source] = row.read(cx);
+            let [name, unit, quantity, nav, source] = row.read(cx);
+            let date = row.price_date(3, cx);
+            let asset = self
+                .asset_name(row.selected, cx)
+                .with_context(|| format!("商品 {number} の所属資産を選択してください"))?;
             data.holdings.push(Holding {
                 product: name.clone(),
                 quantity: quantity
@@ -284,4 +341,34 @@ fn percentages() {
     assert_eq!(bp("0.01").unwrap(), 1);
     assert!(bp("1.001").is_err());
     assert_eq!(rules("10=1, 20=2").unwrap()[1].add_bp, 200);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut input = sample();
+        let old = (today() - time::Duration::days(2)).to_string();
+        input.data.markets[0].date = old.clone();
+        input.data.holdings[0].date = old.clone();
+        let mut form = Form::new(Some(&input), cx);
+        assert_eq!(form.read(cx).unwrap(), input);
+        let new_name = "名前を変更した株式";
+        form.assets[0].inputs[0].update(cx, |f, _| f.content = new_name.into());
+        let renamed = form.read(cx).unwrap();
+        assert_eq!(renamed.plan.products[0].asset, new_name);
+        assert_eq!(renamed.data.markets[0].date, old);
+        assert_eq!(renamed.data.holdings[0].date, old);
+        form.assets[0].inputs[4].update(cx, |f, _| {
+            f.content = "7900".into();
+            f.edited_on = Some(today().to_string());
+        });
+        let edited = form.read(cx).unwrap();
+        assert_eq!(edited.data.markets[0].date, today().to_string());
+        assert_eq!(edited.data.holdings[0].date, old);
+        form.assets.remove(0);
+        let replacement = Form::new(Some(&renamed), cx).assets.remove(0);
+        form.assets.push(replacement);
+        assert!(form.read(cx).unwrap_err().to_string().contains("所属資産"));
+    })
 }
