@@ -317,41 +317,73 @@ impl Input {
                 .collect();
             let now = today().to_string();
             let mut checked_peaks = HashSet::new();
+            let mut latest_prices = std::collections::HashMap::new();
+            let mut observed_days = HashSet::new();
             for entry in history.iter().rev() {
                 let prior = &entry.snapshot.input;
-                let mut compare =
-                    |name: &str, date: &str, nav: u64, old_peak: Option<&Peak>| -> Result<()> {
-                        let Some(&(product, h)) = quotes.get(&name_key(name)) else {
-                            return Ok(());
-                        };
-                        ensure!(
-                            h.date.as_str() >= date,
-                            "{product} の現在値の日付が過去の記録より古くなっています"
-                        );
-                        if let Some(peak) = &h.peak {
+                let mut compare = |name: &str,
+                                   date: &str,
+                                   nav: u64,
+                                   old_peak: Option<&Peak>|
+                 -> Result<()> {
+                    let Some(&(product, h)) = quotes.get(&name_key(name)) else {
+                        return Ok(());
+                    };
+                    ensure!(
+                        h.date.as_str() >= date,
+                        "{product} の価格日が記録 #{}（{date}）より古くなっています",
+                        entry.snapshot.revision
+                    );
+                    let (latest, latest_nav, revision) = latest_prices
+                        .entry(product)
+                        .or_insert_with(|| (date.to_owned(), nav, entry.snapshot.revision));
+                    if let Some(peak) = &h.peak {
+                        let same_day_update = peak.date == h.date && h.date == now;
+                        if date == peak.date && observed_days.insert(product) {
                             ensure!(
-                                peak.nav >= nav && (peak.nav != nav || peak.date.as_str() <= date),
-                                "{product} の最高値・日付が過去の現在値と矛盾しています"
+                                peak.nav == nav || same_day_update,
+                                "{product} の最高値が記録 #{} の同日の価格（{date}・{nav}円）と矛盾しています",
+                                entry.snapshot.revision
                             );
-                            if let Some(prior) = old_peak
-                                && checked_peaks.insert(product)
-                            {
+                        }
+
+                        ensure!(
+                            peak.nav >= nav && (peak.nav != nav || peak.date.as_str() <= date),
+                            "{product} の最高値・日付が記録 #{} の価格（{date}・{nav}円）と矛盾しています",
+                            entry.snapshot.revision
+                        );
+                        if let Some(prior) = old_peak
+                            && checked_peaks.insert(product)
+                        {
+                            if peak.nav > prior.nav {
                                 ensure!(
-                                    if peak.nav == prior.nav {
-                                        peak.date == prior.date
-                                    } else {
-                                        peak.nav > prior.nav
-                                            && (peak.date.as_str() > date
-                                                || peak.date == h.date
-                                                    && h.date == date
-                                                    && h.date == now)
-                                    },
-                                    "{product} の最高値・日付が過去の記録と矛盾しています"
+                                    peak.date.as_str() > latest.as_str()
+                                        || same_day_update
+                                        || peak.date == *latest
+                                            && peak.nav == *latest_nav
+                                            && peak.date.as_str() > date,
+                                    "{product} の新しい最高値は記録 #{revision} の価格（{latest}・{latest_nav}円）より後の日付を指定してください"
                                 );
                             }
+                            ensure!(
+                                if peak.nav == prior.nav {
+                                    peak.date == prior.date
+                                } else {
+                                    peak.nav > prior.nav
+                                        && (peak.date.as_str() > date
+                                            || peak.date == h.date
+                                                && h.date == date
+                                                && h.date == now)
+                                },
+                                "{product} の最高値・日付が記録 #{} の最高値（{}・{}円）と矛盾しています",
+                                entry.snapshot.revision,
+                                prior.date,
+                                prior.nav
+                            );
                         }
-                        Ok(())
-                    };
+                    }
+                    Ok(())
+                };
                 for p in &prior.data.positions {
                     if let Some(q) = &p.quote {
                         compare(&p.product, &q.date, q.nav, q.peak.as_ref())?
@@ -630,4 +662,52 @@ fn first_peak_cannot_undercut_observed_nav() {
         .unwrap()
         .nav = 17000;
     store.save(Some(&first), valid).unwrap();
+}
+
+#[test]
+fn omitted_peak_does_not_move_last_price_day_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Directory(
+        dir.path().canonicalize().unwrap(),
+        File::open(dir.path()).unwrap(),
+    );
+    let mut input = weighted_sample();
+    let ago = |days| (today() - time::Duration::days(days)).to_string();
+    input.data.positions[0].quote.as_mut().unwrap().date = ago(4);
+    let first = store.save(None, input.clone()).unwrap();
+    let mut gap = input.clone();
+    let q = gap.data.positions[0].quote.as_mut().unwrap();
+    q.date = ago(2);
+    q.peak = None;
+    let second = store.save(Some(&first), gap).unwrap();
+    let q = input.data.positions[0].quote.as_mut().unwrap();
+    q.date = ago(0);
+    let peak = q.peak.as_mut().unwrap();
+    peak.nav = 14000;
+    peak.date = ago(2);
+    assert!(store.save(Some(&second), input.clone()).is_err());
+    input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(3);
+    assert!(store.save(Some(&second), input.clone()).is_err());
+    input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(1);
+    let third = store.save(Some(&second), input.clone()).unwrap();
+    let q = input.data.positions[0].quote.as_mut().unwrap();
+    q.nav = 15000;
+    let peak = q.peak.as_mut().unwrap();
+    peak.nav = 15000;
+    peak.date = ago(0);
+    store.save(Some(&third), input).unwrap();
 }

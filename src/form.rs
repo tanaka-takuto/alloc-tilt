@@ -101,6 +101,7 @@ pub struct Fields<const N: usize> {
     inputs: [Entity<TextInput>; N],
     original_date: String,
     pub price_owner: String,
+    pub confirmed_name: String,
     pub selected: Option<gpui::EntityId>,
     pub picking: bool,
     pub expanded: bool,
@@ -114,6 +115,7 @@ impl<const N: usize> Fields<N> {
             inputs: values.map(|s| field(s, cx)),
             original_date: String::new(),
             price_owner: String::new(),
+            confirmed_name: String::new(),
             selected: None,
             picking: false,
             expanded: false,
@@ -189,17 +191,31 @@ impl<const N: usize> Fields<N> {
 }
 impl Fields<7> {
     pub fn renamed_quote(&self, cx: &App) -> bool {
-        !self.original_date.is_empty()
+        !self.price_owner.is_empty()
+            && self.confirmed_name != self.text(0, cx)
             && self.price_owner != self.text(0, cx)
             && self.inputs[2..]
                 .iter()
                 .any(|f| !f.read(cx).content.is_empty())
+    }
+    pub fn track_quote(&mut self, cx: &App) {
+        if self.inputs[2..]
+            .iter()
+            .all(|f| f.read(cx).content.is_empty())
+        {
+            self.price_owner.clear();
+            self.confirmed_name.clear();
+        } else if self.price_owner.is_empty() {
+            self.price_owner = self.text(0, cx);
+        }
     }
     pub fn clear_quote(&mut self, cx: &mut App) {
         for f in &mut self.inputs[2..] {
             *f = field(String::new(), cx)
         }
         self.original_date.clear();
+        self.price_owner.clear();
+        self.confirmed_name.clear();
     }
 }
 pub struct Form {
@@ -308,7 +324,9 @@ impl Form {
                     ],
                     cx,
                 );
-                row.price_owner = p.name.clone();
+                if q.is_some() {
+                    row.price_owner = p.name.clone();
+                }
                 row.original_date = q.map(|q| q.date.clone()).unwrap_or_default();
                 row.selected = form
                     .assets

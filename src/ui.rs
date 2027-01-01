@@ -64,8 +64,7 @@ fn allocation_status(sum: u64, incomplete: bool) -> String {
     let mut text = match sum.cmp(&FULL) {
         std::cmp::Ordering::Less => format!("不足 {}%", percent(FULL - sum)),
         std::cmp::Ordering::Greater => format!("超過 {}%", percent(sum - FULL)),
-        std::cmp::Ordering::Equal if incomplete => String::new(),
-        std::cmp::Ordering::Equal => "設定済み".into(),
+        std::cmp::Ordering::Equal => String::new(),
     };
     if incomplete {
         text.push_str(" 未確定あり")
@@ -169,6 +168,16 @@ impl Dashboard {
         }
         let input = self.form.read(cx)?;
         input.check_history(&self.history)?;
+        for (row, pos) in self.form.products.iter().zip(&input.data.positions) {
+            if !row.price_owner.is_empty() && row.price_owner != pos.product && pos.quote.is_some()
+            {
+                let mut previous = input.clone();
+                let mut renamed = pos.clone();
+                renamed.product = row.price_owner.clone();
+                previous.data.positions = vec![renamed];
+                previous.check_history(&self.history)?;
+            }
+        }
         let report = input.evaluate(today())?;
         Ok((input, report))
     }
@@ -554,7 +563,7 @@ impl Dashboard {
                                         cx,
                                         move |s, cx| {
                                             let p = &mut s.form.products[n];
-                                            p.price_owner = p.text(0, cx);
+                                            p.confirmed_name = p.text(0, cx);
                                             Ok(())
                                         },
                                     ))
@@ -634,17 +643,22 @@ fn allocation_summary(input: &Input) -> Div {
     } else {
         view = view.child(title("基本配分"));
         for a in &input.plan.assets {
+            let cap = if a.cap_bp == FULL {
+                "上限なし".into()
+            } else {
+                format!("上限 {}%", percent(a.cap_bp))
+            };
+            let sensitivity = if a.name == CASH {
+                String::new()
+            } else {
+                format!("　感応度 {:.1}", f64::from(a.sensitivity))
+            };
             view = view
                 .child(
                     line()
                         .justify_between()
                         .child(a.name.clone())
-                        .child(format!(
-                            "{}%　上限 {}%　感応度 {:.1}",
-                            percent(a.base_bp),
-                            percent(a.cap_bp),
-                            f64::from(a.sensitivity)
-                        )),
+                        .child(format!("{}%　{cap}{sensitivity}", percent(a.base_bp))),
                 )
                 .child(bar(a.base_bp, 0x118377))
         }
@@ -1144,6 +1158,9 @@ impl Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for row in &mut self.form.products {
+            row.track_quote(cx)
+        }
         let compact = window.viewport_size().width < px(900.);
         let narrow = window.viewport_size().width < px(1030.);
         let dirty = self.state.conflict || self.form.values(cx) != self.state.original;
@@ -1199,6 +1216,16 @@ impl Render for Dashboard {
                 }) =>
             {
                 let latest = &self.history.last().unwrap().snapshot;
+                let status = if latest.input.data.missing() {
+                    "配分のみ"
+                } else if latest.version < 4 {
+                    "旧方式"
+                } else if latest.report.is_none() {
+                    "評価額のみ"
+                } else {
+                    "更新が必要"
+                };
+                nav = nav.child(muted(format!("保存済み #{}・{status}", latest.revision)));
                 (
                     10,
                     stack()
@@ -1358,6 +1385,13 @@ impl Render for Dashboard {
                     }))
                     .child(nav)
                     .child(muted("発注なし"))
+                    .when_some(r.as_ref(), |d, r| {
+                        d.child(muted(format!(
+                            "保有確認日 {}　総資産 {}",
+                            i.data.date,
+                            money(r.total)
+                        )))
+                    })
                     .child(button("入力に戻る", cx, |s, _| {
                         s.page = if s.state.holdings {
                             Page::Holdings
@@ -1398,56 +1432,33 @@ impl Render for Dashboard {
                 if !dirty {
                     nav = nav.child(button("再読み込み", cx, |s, cx| s.reload(cx)));
                 }
-                let max = self
-                    .history
-                    .iter()
-                    .filter_map(|e| e.snapshot.input.total())
-                    .max()
-                    .unwrap_or(1)
-                    .max(1);
-                let mut view = card()
-                    .child(title("総資産の推移"))
-                    .child(muted("日付から当時の配分と売買額を確認できます。"));
+                let mut view = card().child(title("保存した記録"));
                 for (n, e) in self.history.iter().enumerate().rev() {
                     let snap = &e.snapshot;
-                    if snap.input.data.missing() {
-                        view = view.child(
-                            line()
-                                .child(button(
-                                    format!("{}　#{}", snap.as_of, n + 1),
-                                    cx,
-                                    move |s, _| {
-                                        s.page = Page::Detail(n);
-                                        Ok(())
-                                    },
-                                ))
-                                .child(muted("配分のみ")),
-                        );
-                        continue;
-                    }
-                    view =
-                        view.child(
-                            line()
-                                .child(button(
-                                    format!("{}　#{}", snap.as_of, n + 1),
-                                    cx,
-                                    move |s, _| {
-                                        s.page = Page::Detail(n);
-                                        Ok(())
-                                    },
-                                ))
-                                .child(muted(if snap.report.is_some() {
-                                    "試算済み"
-                                } else {
-                                    "評価額のみ"
-                                }))
-                                .child(div().flex_1().bg(rgb(0xe3edeb)).rounded_md().child(
-                                    div().h(px(12.)).rounded_md().bg(rgb(0x81989e)).w(relative(
-                                        snap.input.total().unwrap() as f32 / max as f32,
-                                    )),
-                                ))
-                                .child(money(snap.input.total().unwrap())),
-                        )
+                    let kind = if snap.input.data.missing() {
+                        "配分のみ"
+                    } else if snap.report.is_some() {
+                        "試算済み"
+                    } else {
+                        "評価額のみ"
+                    };
+                    view = view.child(
+                        line()
+                            .border_t_1()
+                            .border_color(rgb(0xdbe5e5))
+                            .pt_2()
+                            .child(button(
+                                format!("{}　#{}", snap.as_of, n + 1),
+                                cx,
+                                move |s, _| {
+                                    s.page = Page::Detail(n);
+                                    Ok(())
+                                },
+                            ))
+                            .child(muted(kind))
+                            .child(div().flex_1())
+                            .when_some(snap.input.total(), |d, v| d.child(money(v))),
+                    );
                 }
                 (4, view)
             }
