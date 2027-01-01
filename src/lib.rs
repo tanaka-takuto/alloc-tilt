@@ -69,12 +69,12 @@ fn label(s: &str) -> Result<()> {
         !s.is_empty()
             && s.trim() == s
             && !s.contains(char::is_control)
-            && !s.contains(['\u{2060}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{feff}'])
-            && !s
-                .chars()
-                .any(|c| matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+            && !s.chars().any(|c| icu_properties::CodePointSetData::new::<
+                icu_properties::props::DefaultIgnorableCodePoint,
+            >()
+            .contains(c))
             && s.chars().count() <= 100,
-        "名前・取得元は前後の空白を除いて1〜100文字で入力してください"
+        "名前・取得元は前後の空白や不可視の制御文字を含めず1〜100文字で入力してください"
     );
     Ok(())
 }

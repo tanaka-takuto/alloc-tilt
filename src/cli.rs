@@ -70,12 +70,20 @@ pub fn run(args: &[String], demo: bool) -> Result<Value> {
 }
 
 pub fn public_error(e: &anyhow::Error) -> String {
-    if let Some(err) = e.downcast_ref::<serde_json::Error>() {
+    if e.chain().count() > 1
+        && (e.downcast_ref::<serde_json::Error>().is_some()
+            || e.downcast_ref::<rustix::io::Errno>().is_some()
+            || e.downcast_ref::<std::io::Error>().is_some())
+    {
+        e.to_string()
+    } else if let Some(err) = e.downcast_ref::<serde_json::Error>() {
         format!(
             "JSON の項目、型または構文を確認してください（{} 行 {} 列）",
             err.line(),
             err.column()
         )
+    } else if e.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::LOOP) {
+        "履歴にシンボリックリンクが含まれています。保存先のファイルを確認してください".into()
     } else if e.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::EXIST) {
         "履歴が変更されました。再読み込みしてください".into()
     } else if e.downcast_ref::<std::io::Error>().is_some()
@@ -90,4 +98,16 @@ pub fn public_error(e: &anyhow::Error) -> String {
     } else {
         format!("{e:#}")
     }
+}
+
+#[test]
+fn distinguish_input_from_corrupt_history() {
+    let error = serde_json::from_str::<Update>("").unwrap_err();
+    let failure = anyhow::Error::new(error)
+        .context("履歴 2 を読み込めません")
+        .context("追記後の確認に失敗しました。再実行前に履歴を確認してください");
+    assert!(public_error(&failure).starts_with("追記後"));
+    assert!(
+        public_error(&anyhow::Error::new(rustix::io::Errno::LOOP)).contains("シンボリックリンク")
+    );
 }

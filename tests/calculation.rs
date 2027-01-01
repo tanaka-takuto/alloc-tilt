@@ -168,3 +168,21 @@ fn reject_invisible_source() {
     i.data.source = "\u{2060}".into();
     assert!(i.calculate(today()).is_err());
 }
+
+#[test]
+fn invisible_unicode_is_not_a_source() {
+    for c in ['\u{200e}', '\u{200f}', '\u{034f}', '\u{00ad}', '\u{fe0f}'] {
+        let mut input = sample();
+        input.data.markets[0].source = c.to_string();
+        assert!(input.calculate(today()).is_err());
+        let mut input = sample();
+        input.data.markets[0].ath_source = c.to_string();
+        assert!(input.calculate(today()).is_err());
+        let mut input = sample();
+        input.data.holdings[0].source = c.to_string();
+        assert!(input.calculate(today()).is_err());
+        let mut input = sample();
+        input.data.source = c.to_string();
+        assert!(input.calculate(today()).is_err());
+    }
+}
