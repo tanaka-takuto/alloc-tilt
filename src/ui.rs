@@ -169,7 +169,7 @@ impl Dashboard {
         let report = input.evaluate(today())?;
         Ok((input, report))
     }
-    fn allocation_panel(&self, cx: &App, report: Option<&Report>) -> Div {
+    fn allocation_panel(&self, cx: &App, report: Option<&Report>, compact: bool) -> Div {
         let allocations = self.form.allocations(cx);
         let sum: u64 = allocations.iter().filter_map(|(_, v)| *v).sum();
         let incomplete = allocations.iter().any(|(_, v)| v.is_none());
@@ -178,6 +178,32 @@ impl Dashboard {
         } else {
             allocation_status(sum, incomplete)
         };
+        if compact {
+            let mut list = line()
+                .gap_2()
+                .text_sm()
+                .id("compact-allocation")
+                .overflow_y_scroll()
+                .min_h_0();
+            for (name, bp) in allocations {
+                let pct = bp
+                    .map(|v| format!("{}%", percent(v)))
+                    .unwrap_or_else(|| "未確定".into());
+                list = list.child(div().child(format!("{name} {pct}")))
+            }
+            return stack()
+                .bg(rgb(0xeaf1f2))
+                .px_4()
+                .py_2()
+                .gap_1()
+                .child(
+                    div()
+                        .debug_selector(|| format!("合計 {}", percent(sum)))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(format!("基本配分　合計 {}%　{status}", percent(sum))),
+                )
+                .child(list);
+        }
         let mut bars = stack()
             .flex_shrink_1()
             .min_h_0()
@@ -450,7 +476,7 @@ impl Dashboard {
                         if f.expanded {
                             "▾ 価格を閉じる"
                         } else if f.text(4, cx).is_empty() {
-                            "▸ 価格・ATHを入力"
+                            "▸ 価格・ATH（試算用・任意）"
                         } else {
                             "▸ 価格・ATHを編集"
                         },
@@ -680,7 +706,15 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
     }
     body = body.child(table).child(title("目標の内訳"));
     let current = i.current();
-    for (a, row) in i.plan.assets.iter().zip(&r.rows) {
+    for (a, row) in i
+        .plan
+        .assets
+        .iter()
+        .zip(&r.rows)
+        .cycle()
+        .skip(1)
+        .take(r.rows.len())
+    {
         let mut block = stack()
             .gap_1()
             .pb_3()
@@ -727,14 +761,23 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                         q.source
                     )));
                     if let Some(peak) = &q.peak {
-                        block = block.child(muted(format!(
-                            "最高値 {}（{}・{}）　下落 {:.2}%　構成 {:.2}%",
-                            money(peak.nav),
-                            peak.date,
-                            peak.source,
-                            100. * (1. - q.nav as f64 / peak.nav as f64),
-                            100. * pos.value as f64 / row.value as f64
-                        )))
+                        block = block.child(
+                            line()
+                                .child(muted(format!(
+                                    "最高値 {}（{}・{}）",
+                                    money(peak.nav),
+                                    peak.date,
+                                    peak.source
+                                )))
+                                .child(muted(format!(
+                                    "下落 {:.2}%",
+                                    100. * (1. - q.nav as f64 / peak.nav as f64)
+                                )))
+                                .child(muted(format!(
+                                    "構成 {:.2}%",
+                                    100. * pos.value as f64 / row.value as f64
+                                ))),
+                        )
                     }
                 }
             }
@@ -946,14 +989,13 @@ impl Dashboard {
             .child(title("履歴の保存先"))
             .child(muted("現在のフォルダ"))
             .child(self.state.path.display().to_string())
-            .child(format!("保存済み {} 件", self.history.len()))
-            .child(muted("切替後は GUI と CLI の両方が新しい場所を使います。"));
+            .child(format!("保存済み {} 件", self.history.len()));
         if let Some(path) = &self.state.pending {
             view = view
                 .child(muted("新規作成するフォルダ"))
                 .child(path.join(Store::folder()).display().to_string())
                 .child(muted(
-                    "専用フォルダにコピーします。元の履歴と編集中の下書きは残ります。",
+                    "GUI と CLI の保存先を切り替えます。元の履歴と編集中の下書きは残ります。",
                 ))
                 .pt_6()
                 .child(
@@ -1056,7 +1098,9 @@ impl Render for Dashboard {
         let compact = window.viewport_size().width < px(900.);
         let narrow = window.viewport_size().width < px(1030.);
         let dirty = self.state.conflict || self.form.values(cx) != self.state.original;
-        crate::update::protect_draft(dirty || self.state.pending.is_some());
+        crate::update::protect_draft(
+            dirty || self.state.pending.is_some() || self.state.folder_input.is_some(),
+        );
         let editing = matches!(self.page, Page::Edit | Page::Holdings);
         let preview = if editing {
             let result = self.draft(cx);
@@ -1121,7 +1165,10 @@ impl Render for Dashboard {
             }
             Page::Rebalance if !self.history.is_empty() => {
                 let s = &self.history.last().unwrap().snapshot;
-                nav = nav.child(muted(format!("保存済み #{}　発注なし", s.revision)));
+                nav = nav.child(muted(format!(
+                    "保存済み #{}　保有確認日 {}　発注なし",
+                    s.revision, s.input.data.date
+                )));
                 (
                     8,
                     detail(
@@ -1149,7 +1196,7 @@ impl Render for Dashboard {
                     .p_6()
                     .child(title("保存済みの記録はありません"))
                     .child(muted(
-                        "基本配分と保有資産を入力し、計算結果を履歴に保存してください。",
+                        "まず基本配分だけ保存できます。保有資産は後から登録できます。",
                     ))
                     .child(line().child(button(
                         "アセットアロケーション設定へ",
@@ -1340,8 +1387,13 @@ impl Render for Dashboard {
                                         Ok(())
                                     },
                                 ))
+                                .child(muted(if snap.report.is_some() {
+                                    "試算済み"
+                                } else {
+                                    "評価額のみ"
+                                }))
                                 .child(div().flex_1().bg(rgb(0xe3edeb)).rounded_md().child(
-                                    div().h(px(16.)).rounded_md().bg(rgb(0x239988)).w(relative(
+                                    div().h(px(12.)).rounded_md().bg(rgb(0x81989e)).w(relative(
                                         snap.input.total().unwrap() as f32 / max as f32,
                                     )),
                                 ))
@@ -1439,8 +1491,8 @@ impl Render for Dashboard {
                             .when(window.viewport_size().width < px(1080.), |d| d.flex_col())
                             .when(window.viewport_size().width < px(1080.) && key == 1, |d| {
                                 d.child(
-                                    self.allocation_panel(cx, preview.as_ref().map(|(_, r)| r))
-                                        .h(px(174.))
+                                    self.allocation_panel(cx, preview.as_ref().map(|(_, r)| r),true)
+                                        .max_h(px(126.))
                                         .max_h(relative(0.38)),
                                 )
                             })
@@ -1472,7 +1524,7 @@ impl Render for Dashboard {
                             )
                             .when(window.viewport_size().width >= px(1080.) && key == 1, |d| {
                                 d.child(
-                                    self.allocation_panel(cx, preview.as_ref().map(|(_, r)| r))
+                                    self.allocation_panel(cx, preview.as_ref().map(|(_, r)| r),false)
                                         .w(px(230.))
                                         .my_5()
                                         .mr_5(),
