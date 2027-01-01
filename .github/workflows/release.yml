@@ -1,0 +1,58 @@
+name: Release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency: stable-release
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+    env:
+      SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate tag and key format
+        run: |
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]
+          version=$(script/release/version.sh "$GITHUB_REF_NAME")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Test
+        run: |
+          script/check-paths.sh HEAD
+          script/setup.sh
+          script/check.sh
+      - name: Build and verify application
+        run: |
+          source script/release/fetch.sh
+          script/release/test.sh
+          cargo build --release --locked
+          app='target/Alloc Tilt.app'
+          script/release/bundle.sh "$app" target/release/alloc-tilt "$VERSION" \
+            com.tanaka-takuto.alloc-tilt "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml"
+          mkdir target/dist
+          ditto -c -k --keepParent "$app" target/dist/Alloc-Tilt-arm64.zip
+          echo "SPARKLE_DIR=$SPARKLE_DIR" >> "$GITHUB_ENV"
+      - name: Sign and verify archive and feed
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          script/release/sign.sh target/dist/Alloc-Tilt-arm64.zip "$VERSION" \
+            com.tanaka-takuto.alloc-tilt "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Alloc-Tilt-arm64.zip"
+      - name: Publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Alloc Tilt $VERSION" \
+            --notes 'Apple Silicon / macOS 15 以降。Developer ID 署名・公証なし。初回起動を macOS が制限する場合があります。README の配布手順を確認してください。' \
+            target/dist/Alloc-Tilt-arm64.zip target/dist/appcast.xml

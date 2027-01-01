@@ -24,3 +24,6 @@ tempfile = "3"
 
 [profile.dev]
 debug = "line-tables-only"
+
+[build-dependencies]
+cc = "1"
