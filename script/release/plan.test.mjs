@@ -44,12 +44,8 @@ test("highest level since release wins, older PRs and unrelated branches do not 
 test("retry only for the same tag and commit, never replace a release", () => {
   const pending = { ...first, tags: new Map([["v0.1.0", "head"]]) };
   assert.equal(plan(pending), "v0.1.0");
-  assert.equal(plan({ ...pending, manual: "v0.1.0" }), "v0.1.0");
   assert.equal(plan({ ...pending, published: new Set(["v0.1.0"]) }), null);
-  assert.throws(() => plan({ ...pending, manual: "v1.0.0" }));
   assert.throws(() => plan({ ...pending, history: ["new", "head"], pulls: [pull("fix: x", "new")] }));
-  assert.throws(() => plan({ ...after, manual: "v1.0.0" }));
-  assert.throws(() => plan({ ...after, manual: "v2.0.0-beta" }));
 });
 
 test("dry run changes only the application version in both Cargo files", t => {
@@ -98,11 +94,12 @@ esac
   assert.doesNotMatch(readFileSync(join(dir, "calls"), "utf8"), /release upload|release edit/);
 });
 
-test("release environment must exist and restrict reviewers and deployment refs", t => {
+test("only upstream protected main can deploy, with or without reviewers", t => {
   const dir = mkdtempSync(join(tmpdir(), "alloc-guard-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "gh"), `#!/bin/bash
 case "$2" in
+  */rules/branches/main) echo "$RULES" ;;
   */release) echo "$ENVIRONMENT" ;;
   */deployment-branch-policies*) echo "$POLICIES" ;;
   *) exit 1 ;;
@@ -112,16 +109,29 @@ esac
     protection_rules: [{ type: "required_reviewers", reviewers: [{ type: "User" }] }] };
   const main = { type: "branch", name: "main" };
   const tag = { type: "tag", name: "v*" };
-  const check = (env, rules, ref = "refs/heads/main") => execFileSync("script/release/environment.sh", {
-    env: { PATH: dir + ":" + process.env.PATH, GITHUB_REF: ref, GITHUB_REPOSITORY: "test/fixture",
-      ENVIRONMENT: JSON.stringify(env), POLICIES: JSON.stringify({total_count: rules.length, branch_policies: rules}) }
+  const checks = ["macos", "pr-title"].map(context => ({ context, integration_id: 15368 }));
+  const branchRules = ["non_fast_forward", "deletion", "pull_request"].map(type => ({type}));
+  branchRules.push({ type: "required_status_checks", parameters: {
+    strict_required_status_checks_policy: true, required_status_checks: checks
+  } });
+  const check = (env, rules, overrides = {}) => execFileSync("script/release/environment.sh", {
+    env: { PATH: dir + ":" + process.env.PATH, GITHUB_REF: "refs/heads/main",
+      GITHUB_REPOSITORY: "tanaka-takuto/alloc-tilt", GITHUB_EVENT_NAME: "push",
+      GITHUB_REF_PROTECTED: "true", RULES: JSON.stringify(branchRules),
+      ENVIRONMENT: JSON.stringify(env), POLICIES: JSON.stringify({total_count: rules.length, branch_policies: rules}),
+      ...overrides }
   });
-  assert.throws(() => check({}, [main]));
-  assert.throws(() => check({ ...protectedEnv, protection_rules: [] }, [main]));
-  assert.throws(() => check(protectedEnv, [main, { type: "branch", name: "*" }]));
-  assert.throws(() => check(protectedEnv, [main], "refs/tags/v1.0.0"));
   check(protectedEnv, [main]);
-  check(protectedEnv, [tag, main], "refs/tags/v1.0.0");
+  check({ ...protectedEnv, protection_rules: [] }, [main]);
+  assert.throws(() => check({}, [main]));
+  for (const rules of [[main, tag], [tag], [{type:"branch", name:"*"}], []])
+    assert.throws(() => check(protectedEnv, rules));
+  for (const overrides of [
+    { GITHUB_EVENT_NAME: "pull_request" }, { GITHUB_REPOSITORY: "fork/alloc-tilt" },
+    { GITHUB_REF: "refs/tags/v1.0.0" }, { GITHUB_REF: "refs/heads/Main" },
+    { GITHUB_REF_PROTECTED: "false" }, { RULES: "[]" },
+    { RULES: JSON.stringify(branchRules.slice(1)) }
+  ]) assert.throws(() => check(protectedEnv, [main], overrides));
 });
 
 test("missing signing seed cannot produce a feed or reach Sparkle", t => {
@@ -132,4 +142,33 @@ test("missing signing seed cannot produce a feed or reach Sparkle", t => {
     { env: { PATH: process.env.PATH }, stdio: "pipe" }),
     err => err.stderr.toString().includes("Missing or invalid Sparkle seed"));
   assert.throws(() => readFileSync(join(dir, "appcast.xml")), { code: "ENOENT" });
+});
+
+test("plan CLI reads the merged PR and rejects tags even on retries", t => {
+  const dir = mkdtempSync(join(tmpdir(), "alloc-merged-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "git"), `#!/bin/bash
+case "$1" in
+  rev-parse) echo head ;;
+  rev-list) printf 'head\\nbase\\n' ;;
+  tag) exit 0 ;;
+  *) exit 1 ;;
+esac
+`, {mode: 0o755});
+  writeFileSync(join(dir, "gh"), `#!/bin/bash
+case "$4" in
+  */releases*) echo '[[]]' ;;
+  */pulls*) echo "$PULLS" ;;
+  *) exit 1 ;;
+esac
+`, {mode: 0o755});
+  const run = ref => execFileSync(process.execPath, ["script/release/plan.mjs"], {
+    encoding: "utf8", stdio: "pipe",
+    env: {PATH: dir + ":" + process.env.PATH, GITHUB_REF: ref, GITHUB_SHA: "head",
+      PULLS: JSON.stringify([[pull("feat: $(exit 42)")]])}
+  }).trim();
+  const tag = "v" + readFileSync("Cargo.toml", "utf8").match(/^version = "([^"]+)"/m)[1];
+  assert.equal(run("refs/heads/main"), tag);
+  assert.equal(run("refs/heads/main"), tag);
+  assert.throws(() => run("refs/tags/" + tag));
 });

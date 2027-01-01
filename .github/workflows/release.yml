@@ -1,8 +1,6 @@
 name: Release
 on:
   workflow_call:
-  push:
-    tags: ['v*.*.*']
 
 permissions:
   contents: read
@@ -12,7 +10,10 @@ concurrency:
   queue: max
 jobs:
   plan:
-    if: github.event_name == 'push' && !github.event.deleted
+    if: >-
+      github.repository == 'tanaka-takuto/alloc-tilt' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !github.event.deleted && !github.event.forced
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -41,6 +42,7 @@ jobs:
     timeout-minutes: 60
     environment: release
     permissions:
+      actions: read
       contents: write
       pull-requests: read
     env:
@@ -52,10 +54,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Recheck the plan on retries after environment approval
+      - name: Recheck protections and version on retries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          script/release/environment.sh
           current=$(node script/release/plan.mjs)
           [[ "$current" == "$TAG" ]]
       - name: Validate tag and key format
