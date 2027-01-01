@@ -156,7 +156,7 @@ impl<const N: usize> Fields<N> {
                         "配分上限（%・任意）" | "現金の上限（%・任意）" => {
                             Some("上限を超えた分は他の資産に配ります。空欄なら上限なしです。")
                         }
-                        "現在評価額（円）" => {
+                        "最低保有額（円・任意）" => Some("目標額の下限です。空欄なら0円です。現在の保有額が下回っていても登録できます。"),"現在評価額（円）" => {
                             Some("この商品の保有総額です。変更しても価格の日付は変わりません。")
                         }
                         "過去最高値 ATH（円）" => {
@@ -220,8 +220,8 @@ impl Fields<7> {
 }
 pub struct Form {
     pub scroll: gpui::ScrollHandle,
-    pub account: Fields<5>,
-    pub assets: Vec<Fields<3>>,
+    pub account: Fields<6>,
+    pub assets: Vec<Fields<4>>,
     pub products: Vec<Fields<7>>,
 }
 impl Form {
@@ -269,11 +269,19 @@ impl Form {
                     String::new(),
                     String::new(),
                     String::new(),
+                    String::new(),
                 ],
                 cx,
             ),
             assets: vec![],
             products: vec![],
+        };
+        let minimum = |a: &Asset| {
+            if a.minimum_yen == 0 {
+                String::new()
+            } else {
+                a.minimum_yen.to_string()
+            }
         };
         let cap = |a: &Asset| {
             if a.cap_bp == FULL {
@@ -300,11 +308,13 @@ impl Form {
                     data.source.clone(),
                     percent(cash.base_bp),
                     cap(cash),
+                    minimum(cash),
                 ],
                 cx,
             );
             for a in input.plan.assets.iter().skip(1) {
-                let mut row = Fields::new([a.name.clone(), percent(a.base_bp), cap(a)], cx);
+                let mut row =
+                    Fields::new([a.name.clone(), percent(a.base_bp), cap(a), minimum(a)], cx);
                 row.sensitivity = a.sensitivity;
                 form.assets.push(row);
             }
@@ -372,24 +382,34 @@ impl Form {
             .collect()
     }
     pub fn allocation(&self, cx: &App) -> Result<Input> {
-        let [_, _, _, base, cap] = self.account.read(cx);
+        let minimum = |s: &str| {
+            if s.is_empty() {
+                Ok(0)
+            } else {
+                s.parse::<u64>().context("0以上の整数を入力してください")
+            }
+        };
+        let [_, _, _, base, cap, min] = self.account.read(cx);
         let limit = |s: &str| if s.is_empty() { Ok(FULL) } else { bp(s) };
         let mut assets = vec![Asset {
             sensitivity: Sensitivity::One,
             name: CASH.into(),
             index: String::new(),
             base_bp: bp(&base).context("現金の基本配分")?,
+            minimum_yen: minimum(&min).context("現金の最低保有額")?,
             cap_bp: limit(&cap).context("現金の上限")?,
             steps: vec![],
         }];
         for (n, row) in self.assets.iter().enumerate() {
-            let [name, base, cap] = row.read(cx);
+            let [name, base, cap, min] = row.read(cx);
             let number = n + 1;
             assets.push(Asset {
                 sensitivity: row.sensitivity,
                 name,
                 index: String::new(),
                 base_bp: bp(&base).with_context(|| format!("資産 {number} の基本配分"))?,
+                minimum_yen: minimum(&min)
+                    .with_context(|| format!("資産 {number} の最低保有額"))?,
                 cap_bp: limit(&cap).with_context(|| format!("資産 {number} の上限"))?,
                 steps: vec![],
             });
@@ -405,7 +425,7 @@ impl Form {
         })
     }
     pub fn read(&self, cx: &App) -> Result<Input> {
-        let [cash, date, source, _, _] = self.account.read(cx);
+        let [cash, date, source, _, _, _] = self.account.read(cx);
         let mut data = Data {
             cash: cash
                 .parse()
@@ -478,6 +498,14 @@ fn percentages() {
 #[gpui::test]
 fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
+        let mut strategy = crate::fixtures::weighted_sample();
+        strategy.data = Data::absent();
+        strategy.plan.products.clear();
+        strategy.plan.assets[0].minimum_yen = 100000;
+        strategy.plan.assets[1].minimum_yen = MAX;
+        let form = Form::new(Some(&strategy), cx);
+        assert_eq!(form.allocation(cx).unwrap(), strategy);
+        assert!(strategy.evaluate(today()).unwrap().is_none());
         let legacy = Form::new(Some(&sample()), cx);
         assert!(legacy.products[0].text(5, cx).is_empty());
         assert_eq!(legacy.read(cx).unwrap(), sample().current());

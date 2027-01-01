@@ -370,7 +370,14 @@ impl Dashboard {
     fn edit(&self, cx: &mut Context<Self>, preview: &Option<(Input, Report)>) -> Div {
         let mut view = stack().child(card().child(title("現金")).child(self.form.account.render(
             &self.form.scroll,
-            ["", "", "", "現金の基本配分（%）", "現金の上限（%・任意）"],
+            [
+                "",
+                "",
+                "",
+                "現金の基本配分（%）",
+                "現金の上限（%・任意）",
+                "最低保有額（円・任意）",
+            ],
         )));
         for (n, f) in self.form.assets.iter().enumerate() {
             view = view.child(
@@ -413,7 +420,12 @@ impl Dashboard {
                     )
                     .child(f.render(
                         &self.form.scroll,
-                        ["資産名", "基本配分（%）", "配分上限（%・任意）"],
+                        [
+                            "資産名",
+                            "基本配分（%）",
+                            "配分上限（%・任意）",
+                            "最低保有額（円・任意）",
+                        ],
                     ))
                     .child(self.slider(n, cx))
                     .when_some(preview.as_ref(), |d, (i, r)| {
@@ -454,6 +466,7 @@ impl Dashboard {
                 "現金残高（円）",
                 "確認日（YYYY-MM-DD）",
                 "保有状況の取得元",
+                "",
                 "",
                 "",
             ],
@@ -619,13 +632,29 @@ fn prior(history: &[Entry], revision: usize) -> Option<&Input> {
         .and_then(|n| history.get(n))
         .map(|e| &e.snapshot.input)
 }
+fn minimum_label(a: &Asset, value: Option<u64>) -> Div {
+    let mut d = line().text_sm().text_color(rgb(0x526971));
+    if a.minimum_yen > 0 {
+        d = d.child(format!("最低 {}", money(a.minimum_yen)));
+        if let Some(v) = value
+            && v < a.minimum_yen
+        {
+            d = d.child(
+                div()
+                    .text_color(rgb(0x994114))
+                    .child(format!("不足 {}", money(a.minimum_yen - v))),
+            )
+        }
+    }
+    d
+}
 fn allocation_summary(input: &Input) -> Div {
     let mut view = card();
     if let Some(total) = input.total() {
         view = view
             .child(muted(format!("総資産　確認日 {}", input.data.date)))
             .child(title(money(total)));
-        for (name, value, bp, base) in input.balances() {
+        for ((name, value, bp, base), a) in input.balances().into_iter().zip(&input.plan.assets) {
             view = view
                 .child(
                     line()
@@ -638,6 +667,9 @@ fn allocation_summary(input: &Input) -> Div {
                             format!("現在 {}%　基本 {}%", percent(bp), percent(base))
                         }),
                 )
+                .when(a.minimum_yen > 0, |d| {
+                    d.child(minimum_label(a, Some(value)))
+                })
                 .child(bar(bp, 0x527cc1))
         }
     } else {
@@ -660,6 +692,7 @@ fn allocation_summary(input: &Input) -> Div {
                         .child(a.name.clone())
                         .child(format!("{}%　{cap}{sensitivity}", percent(a.base_bp))),
                 )
+                .when(a.minimum_yen > 0, |d| d.child(minimum_label(a, None)))
                 .child(bar(a.base_bp, 0x118377))
         }
     }
@@ -705,7 +738,14 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                 .child(cell("調整額".into(), 180.)),
         )
     }
-    for row in r.rows.iter().skip(1).chain(r.rows.first()) {
+    for (row, a) in r
+        .rows
+        .iter()
+        .zip(&i.plan.assets)
+        .cycle()
+        .skip(1)
+        .take(r.rows.len())
+    {
         let action = div()
             .debug_selector(|| format!("差額 {}", row.asset))
             .font_weight(gpui::FontWeight::BOLD)
@@ -746,7 +786,11 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                         .child(ratio),
                 )
         };
-        table = table.child(row_view.pt_2().border_t_1().border_color(rgb(0xdce6e8)))
+        table = table
+            .child(row_view.pt_2().border_t_1().border_color(rgb(0xdce6e8)))
+            .when(a.minimum_yen > 0, |d| {
+                d.child(minimum_label(a, Some(row.value)))
+            })
     }
     body = body.child(table).child(title("目標の内訳"));
     let current = i.current();
@@ -983,7 +1027,7 @@ impl Dashboard {
                 .child(div().text_color(rgb(0x4068ae)).child("━ 現在"))
                 .child(div().text_color(rgb(0x096e63)).child("━ 動的目標")),
         );
-        for row in &r.rows {
+        for (row, a) in r.rows.iter().zip(&s.input.plan.assets) {
             allocation = allocation.child(
                 stack()
                     .gap_1()
@@ -997,6 +1041,9 @@ impl Dashboard {
                                 percent(row.target_bp)
                             )),
                     )
+                    .when(a.minimum_yen > 0, |d| {
+                        d.child(minimum_label(a, Some(row.value)))
+                    })
                     .child(bar(row.current_bp, 0x527cc1))
                     .child(bar(row.target_bp, 0x118377)),
             );

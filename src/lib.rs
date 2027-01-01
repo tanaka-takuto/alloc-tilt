@@ -24,6 +24,7 @@ fn named_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d.deserialize_map(Object(std::marker::PhantomData))
 }
 
+mod bounds;
 mod inverse;
 mod weighted;
 pub use inverse::Curve;
@@ -121,10 +122,13 @@ macro_rules! record {
     };
 }
 record!(Plan { #[serde(default,skip_serializing_if="Strategy::legacy")] strategy:Strategy, funding:String, assets:Vec<Asset>, products:Vec<Product> });
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
 fn unlimited() -> u64 {
     FULL
 }
-record!(Asset {name:String, index:String, base_bp:u64, #[serde(default="unlimited")]cap_bp:u64, steps:Vec<Step>,#[serde(default,skip_serializing_if="Sensitivity::standard")]sensitivity:Sensitivity});
+record!(Asset {name:String, index:String, base_bp:u64, #[serde(default="unlimited")]cap_bp:u64, #[serde(default,skip_serializing_if="is_zero")]minimum_yen:u64, steps:Vec<Step>,#[serde(default,skip_serializing_if="Sensitivity::standard")]sensitivity:Sensitivity});
 record!(Step {
     drop_bp: u64,
     add_bp: u64
@@ -165,7 +169,7 @@ record!(Input {
     data: Data
 });
 record!(Report {total:u64, requested_bp:u64, funded_bp:u64, rows:Vec<Row>});
-record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,drop_bp:u64,matched:Option<Step>,requested_bp:u64,#[serde(default,skip_serializing_if="Option::is_none")]target_pct_1e5:Option<u64>,#[serde(default,skip_serializing_if="Option::is_none")]cap_applied:Option<bool>});
+record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,drop_bp:u64,matched:Option<Step>,requested_bp:u64,#[serde(default,skip_serializing_if="Option::is_none")]target_pct_1e5:Option<u64>,#[serde(default,skip_serializing_if="Option::is_none")]cap_applied:Option<bool>,#[serde(default,skip_serializing_if="is_zero")]shortfall_yen:u64});
 pub const CASH: &str = "現金";
 pub const FULL: u64 = 10000;
 pub const MAX: u64 = 9_000_000_000_000_000;
@@ -254,7 +258,9 @@ fn distribute(total: u64, weights: &[u64]) -> Vec<u64> {
 }
 impl Plan {
     pub fn version(&self) -> u32 {
-        if self.strategy == Strategy::Weighted {
+        if self.has_minimum() {
+            5
+        } else if self.strategy == Strategy::Weighted {
             4
         } else if self.assets.iter().any(|a| !a.sensitivity.standard()) {
             3
@@ -338,6 +344,10 @@ impl Input {
                 "{} の基本配分と上限を確認してください",
                 number
             );
+            ensure!(
+                a.minimum_yen <= MAX && (weighted || a.minimum_yen == 0),
+                "{number} の最低保有額を確認してください（商品別方式のみ、最大{MAX}円）"
+            );
             let cash = a.name == CASH;
             ensure!(
                 (!cash && !plan.strategy.legacy()) || a.sensitivity.standard(),
@@ -406,6 +416,7 @@ impl Input {
                 target: 0,
                 target_pct_1e5: None,
                 cap_applied: None,
+                shortfall_yen: 0,
                 trade: 0,
                 drop_bp,
                 matched,
@@ -508,10 +519,16 @@ impl Input {
             "総資産額が0円です。数量または現金を入力してください"
         );
         let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
-            let weights = if weighted {
-                inverse::weighted(self, &mut rows)?
+            let (weights, targets) = if plan.has_minimum() {
+                bounds::allocate(self, &mut rows, total)?
             } else {
-                inverse::weights(self, &mut rows)
+                let weights = if weighted {
+                    inverse::weighted(self, &mut rows)?
+                } else {
+                    inverse::weights(self, &mut rows)
+                };
+                let targets = inverse::shares(total, &weights);
+                (weights, targets)
             };
             for ((row, bp), pct) in rows
                 .iter_mut()
@@ -521,7 +538,7 @@ impl Input {
                 row.target_bp = bp;
                 row.target_pct_1e5 = Some(pct);
             }
-            (0, 0, inverse::shares(total, &weights))
+            (0, 0, targets)
         } else {
             let fund = rows
                 .iter()
@@ -538,7 +555,9 @@ impl Input {
             (requested_bp, funded_bp, targets)
         };
         let current = distribute(FULL, &rows.iter().map(|r| r.value).collect::<Vec<_>>());
-        for ((r, target), ratio) in rows.iter_mut().zip(targets).zip(current) {
+        for (((r, target), ratio), a) in rows.iter_mut().zip(targets).zip(current).zip(&plan.assets)
+        {
+            r.shortfall_yen = a.minimum_yen.saturating_sub(r.value);
             r.current_bp = ratio;
             r.target = target;
             r.trade = target as i64 - r.value as i64;

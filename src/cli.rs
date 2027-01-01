@@ -14,17 +14,25 @@ fn balances(i: &Input) -> Value {
             .collect::<Vec<_>>()
     )
 }
+fn include_shortfalls(result: &mut Value, i: &Input) {
+    if i.data.missing() || !i.plan.assets.iter().any(|a| a.minimum_yen > 0) {
+        return;
+    }
+    result["minimums"]=json!(i.plan.assets.iter().zip(i.balances()).filter(|(a,_)|a.minimum_yen>0).map(|(a,(_,v,_,_))|json!({"asset":a.name,"minimum_yen":a.minimum_yen,"shortfall_yen":a.minimum_yen.saturating_sub(v)})).collect::<Vec<_>>());
+}
 fn evaluation(i: &Input) -> Result<Value> {
     anyhow::ensure!(
         i.plan.strategy == Strategy::Weighted,
         "現行の weighted 形式を指定してください"
     );
-    Ok(match i.evaluate(today())? {
+    let mut result = match i.evaluate(today())? {
         Some(r) => json!(r),
         None => {
             json!({"report":null,"total":i.total(),"balances":balances(i),"reason":i.unavailable(today())})
         }
-    })
+    };
+    include_shortfalls(&mut result, i);
+    Ok(result)
 }
 pub fn run(args: &[String]) -> Result<Value> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -62,6 +70,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             let reason = s.input.unavailable(today());
             let report = s.report.as_ref().filter(|_| reason.is_none());
             let mut result = json!({"revision":s.revision,"input":s.input.current(),"stale":s.report.is_some() && reason.is_some(),"allocation_only":s.input.data.missing(),"reason":reason,"total":s.input.total(),"balances":balances(&s.input),"report":report});
+            include_shortfalls(&mut result, &s.input);
             if let Some(r) = report {
                 let mut buys = 0;
                 let mut sales = 0;

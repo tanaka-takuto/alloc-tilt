@@ -91,7 +91,11 @@ impl Input {
         if fresh(&self.data.date, &self.data.source, day).is_err() {
             return Some("保有状況の確認日を更新してください".into());
         }
-        if self.total() == Some(0) {
+        let total = self.total()?;
+        if let Some(reason) = self.plan.constraint_error(total) {
+            return Some(reason);
+        }
+        if total == 0 {
             return Some("総資産が0円です".into());
         }
         for pos in self.data.positions.iter().filter(|p| p.value > 0) {

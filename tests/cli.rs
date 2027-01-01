@@ -66,6 +66,19 @@ fn workflow() {
     let sample = first["snapshot"]["input"].clone();
     let r = run("calculate", &sample, true);
     assert_eq!(first["snapshot"]["report"], r);
+    let mut limited = sample.clone();
+    limited["plan"]["assets"][0]["minimum_yen"] = json!(300000);
+    let result = run("calculate", &limited, true);
+    assert_eq!(result["rows"][0]["target"], 300000);
+    assert_eq!(result["minimums"][0]["shortfall_yen"], 100000);
+    limited["plan"]["assets"][0]["minimum_yen"] = json!(1000001);
+    let result = run("calculate", &limited, true);
+    assert!(result["report"].is_null() && result.get("rows").is_none());
+    assert!(result["reason"].as_str().unwrap().contains("1円不足"));
+    for invalid in [json!(-1), json!(1.2), json!(MAX + 1), Value::Null] {
+        limited["plan"]["assets"][0]["minimum_yen"] = invalid;
+        run("calculate", &limited, false);
+    }
     let mut update = run("template", &none, true);
     let mut foreign = update.clone();
     foreign["demo"] = json!(true);

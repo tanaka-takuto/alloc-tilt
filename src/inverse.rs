@@ -124,7 +124,34 @@ pub(super) fn shares(total: u64, weights: &[BigUint]) -> Vec<u64> {
 
 // Only the preview uses floating point. Keep other prices fixed and avoid
 // subtraction of nearly equal weights when one asset dominates.
+struct Limits {
+    total: u64,
+    own_min: f64,
+    own_max: f64,
+    peers: Vec<(f64, f64, f64)>,
+}
+impl Limits {
+    // Search the plotted share directly. Even extreme price multipliers
+    // cannot expand the search interval beyond [0,1].
+    fn target(&self, own: f64) -> f64 {
+        if own == 0. {
+            return self.own_min;
+        }
+        let (mut lo, mut hi) = (self.own_min, self.own_max);
+        for _ in 0..54 {
+            let x = (lo + hi) / 2.;
+            let others: f64 = self
+                .peers
+                .iter()
+                .map(|&(w, min, max)| (x * w / own).clamp(min, max))
+                .sum();
+            if x + others > 1. { hi = x } else { lo = x }
+        }
+        lo
+    }
+}
 pub struct Curve {
+    limits: Option<Limits>,
     base: f64,
     cap: f64,
     // Each stage excludes one more capped peer. Suffix sums avoid cancellation.
@@ -138,6 +165,21 @@ impl Curve {
         if input.plan.strategy.legacy() || index == 0 {
             return None;
         }
+        let mut limits = if input.plan.has_minimum() {
+            let total = input.total()?;
+            if total == 0 || input.plan.constraint_error(total).is_some() {
+                return None;
+            }
+            let a = input.plan.assets.get(index)?;
+            Some(Limits {
+                total,
+                own_min: a.minimum_yen as f64 / total as f64,
+                own_max: a.cap_bp as f64 / FULL as f64,
+                peers: vec![],
+            })
+        } else {
+            None
+        };
         let mut peers = Vec::new();
         let mut current = None;
         for (n, a) in input.plan.assets.iter().enumerate() {
@@ -154,6 +196,13 @@ impl Curve {
             };
             if n == index {
                 current = Some(ratio)
+            } else if let Some(limits) = &mut limits {
+                let total = limits.total;
+                limits.peers.push((
+                    a.base_bp as f64 * a.sensitivity.multiplier(1. / ratio),
+                    a.minimum_yen as f64 / total as f64,
+                    a.cap_bp as f64 / FULL as f64,
+                ));
             } else if a.base_bp > 0 {
                 peers.push((
                     a.base_bp as f64 * a.sensitivity.multiplier(1. / ratio),
@@ -170,6 +219,7 @@ impl Curve {
         }
         let a = input.plan.assets.get(index)?;
         Some(Self {
+            limits,
             base: a.base_bp as f64,
             cap: a.cap_bp as f64,
             stages,
@@ -202,6 +252,9 @@ impl Curve {
             1. - drop
         };
         let own = self.base * self.sensitivity.multiplier(1. / ratio);
+        if let Some(limits) = &self.limits {
+            return Some(limits.target(own));
+        }
         let mut free = FULL as f64;
         for &(others, weight, cap) in &self.stages {
             let sum = own + others;
