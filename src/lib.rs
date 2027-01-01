@@ -27,11 +27,21 @@ fn named_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 mod inverse;
 pub use inverse::Curve;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Strategy {
     #[default]
     Tiered,
     Inverse,
+}
+impl TryFrom<String> for Strategy {
+    type Error = &'static str;
+    fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
+        match s.as_str() {
+            "inverse" => Ok(Self::Inverse),
+            "tiered" => Ok(Self::Tiered),
+            _ => Err("戦略を確認してください"),
+        }
+    }
 }
 impl Strategy {
     pub fn legacy(&self) -> bool {
@@ -39,6 +49,52 @@ impl Strategy {
     }
     pub fn version(self) -> u32 {
         if self.legacy() { 1 } else { 2 }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Box<serde_json::value::RawValue>", into = "f64")]
+pub enum Sensitivity {
+    Zero,
+    Half,
+    #[default]
+    One,
+    OneHalf,
+    Two,
+}
+impl Sensitivity {
+    pub const VALUES: [Self; 5] = [Self::Zero, Self::Half, Self::One, Self::OneHalf, Self::Two];
+    pub fn standard(&self) -> bool {
+        *self == Self::One
+    }
+    pub fn multiplier(self, ratio: f64) -> f64 {
+        match self {
+            Self::Zero => 1.,
+            Self::Half => ratio.sqrt(),
+            Self::One => ratio,
+            Self::OneHalf => ratio * ratio.sqrt(),
+            Self::Two => ratio * ratio,
+        }
+    }
+}
+impl From<Sensitivity> for f64 {
+    fn from(v: Sensitivity) -> f64 {
+        v as u8 as f64 / 2.
+    }
+}
+impl TryFrom<Box<serde_json::value::RawValue>> for Sensitivity {
+    type Error = &'static str;
+    fn try_from(v: Box<serde_json::value::RawValue>) -> std::result::Result<Self, Self::Error> {
+        // Validate the written decimal before floating-point parsing could turn
+        // an invalid value just outside a detent into a permitted exponent.
+        let (whole, fraction) = v.get().split_once('.').unwrap_or((v.get(), ""));
+        match (whole, fraction.trim_end_matches('0')) {
+            ("0", "") => Ok(Self::Zero),
+            ("0", "5") => Ok(Self::Half),
+            ("1", "") => Ok(Self::One),
+            ("1", "5") => Ok(Self::OneHalf),
+            ("2", "") => Ok(Self::Two),
+            _ => Err("感応度は0から2まで0.5刻みの数値です"),
+        }
     }
 }
 macro_rules! record {
@@ -60,7 +116,7 @@ record!(Plan { #[serde(default,skip_serializing_if="Strategy::legacy")] strategy
 fn unlimited() -> u64 {
     FULL
 }
-record!(Asset {name:String, index:String, base_bp:u64, #[serde(default="unlimited")]cap_bp:u64, steps:Vec<Step>});
+record!(Asset {name:String, index:String, base_bp:u64, #[serde(default="unlimited")]cap_bp:u64, steps:Vec<Step>,#[serde(default,skip_serializing_if="Sensitivity::standard")]sensitivity:Sensitivity});
 record!(Step {
     drop_bp: u64,
     add_bp: u64
@@ -179,6 +235,15 @@ fn distribute(total: u64, weights: &[u64]) -> Vec<u64> {
     }
     result
 }
+impl Plan {
+    pub fn version(&self) -> u32 {
+        if self.assets.iter().any(|a| !a.sensitivity.standard()) {
+            3
+        } else {
+            self.strategy.version()
+        }
+    }
+}
 impl Input {
     pub fn calculate(&self, as_of: Date) -> Result<Report> {
         let Self { plan, data } = self;
@@ -218,6 +283,10 @@ impl Input {
                 number
             );
             let cash = a.name == CASH;
+            ensure!(
+                (!cash && !plan.strategy.legacy()) || a.sensitivity.standard(),
+                "現金と旧方式には感応度を設定できません"
+            );
             ensure!(
                 !(cash || a.name == plan.funding) || a.steps.is_empty(),
                 "現金と原資には上乗せを設定できません"
@@ -387,6 +456,7 @@ pub fn legacy_sample() -> Input {
             strategy: Strategy::Tiered,
             funding: CASH.into(),
             assets: vec![Asset {
+                sensitivity: Sensitivity::One,
                 name: CASH.into(),
                 index: String::new(),
                 base_bp: 2000,
@@ -409,6 +479,7 @@ pub fn legacy_sample() -> Input {
     ] {
         let product = format!("{name}ファンド");
         input.plan.assets.push(Asset {
+            sensitivity: Sensitivity::One,
             name: name.into(),
             index: format!("{name}指数・未調整終値・1倍"),
             base_bp: base,

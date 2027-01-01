@@ -55,14 +55,11 @@ pub fn plot(input: &Input, n: usize, row: &Row) -> Div {
             }
             let mut path = PathBuilder::stroke(px(2.5));
             // The right edge is an open limit. Never evaluate at 100% drawdown.
-            for j in 0..=400 {
-                let x = 1. - (1. - j as f64 / 401.).powi(4);
-                if let Some(y) = curve.target(x) {
-                    if j == 0 {
-                        path.move_to(pos(x, y))
-                    } else {
-                        path.line_to(pos(x, y))
-                    }
+            for (j, (x, y)) in curve.points().into_iter().enumerate() {
+                if j == 0 {
+                    path.move_to(pos(x, y))
+                } else {
+                    path.line_to(pos(x, y))
                 }
             }
             if let Ok(line) = path.build() {

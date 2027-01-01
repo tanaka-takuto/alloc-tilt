@@ -142,7 +142,7 @@ impl Store {
                 .with_context(|| format!("履歴 {revision} を読み込めません"))?;
             let s = &entry.snapshot;
             ensure!(
-                s.version == s.input.plan.strategy.version()
+                s.version == s.input.plan.version()
                     && s.revision == revision
                     && s.previous == history.last().map_or("", |h| &h.checksum)
                     && digest(s)? == entry.checksum
@@ -165,7 +165,7 @@ impl Store {
         let date = today();
         let report = input.calculate(date)?;
         let snapshot = Snapshot {
-            version: input.plan.strategy.version(),
+            version: input.plan.version(),
             revision: history.len() + 1,
             previous: history
                 .last()
@@ -426,5 +426,9 @@ fn legacy_and_inverse_replay_in_one_history() {
     }
     let second = store.save(Some(&first), sample()).unwrap();
     assert_eq!(second.snapshot.version, 2);
-    assert_eq!(store.load().unwrap(), [first, second]);
+    let mut custom = sample();
+    custom.plan.assets[1].sensitivity = Sensitivity::Half;
+    let third = store.save(Some(&second), custom).unwrap();
+    assert_eq!(third.snapshot.version, 3);
+    assert_eq!(store.load().unwrap(), [first, second, third]);
 }

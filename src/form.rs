@@ -41,6 +41,8 @@ pub struct Fields<const N: usize> {
     original_date: String,
     pub selected: Option<gpui::EntityId>,
     pub picking: bool,
+    pub sensitivity: Sensitivity,
+    pub dragging: bool,
 }
 impl<const N: usize> Fields<N> {
     fn new(values: [String; N], cx: &mut App) -> Self {
@@ -49,6 +51,8 @@ impl<const N: usize> Fields<N> {
             original_date: String::new(),
             selected: None,
             picking: false,
+            sensitivity: Sensitivity::One,
+            dragging: false,
         }
     }
     pub fn id(&self) -> gpui::EntityId {
@@ -198,6 +202,7 @@ impl Form {
                     cx,
                 );
                 row.original_date = m.date.clone();
+                row.sensitivity = a.sensitivity;
                 row
             })
             .collect();
@@ -282,6 +287,7 @@ impl Form {
                 String::new()
             },
             assets: vec![Asset {
+                sensitivity: Sensitivity::One,
                 name: CASH.into(),
                 index: String::new(),
                 base_bp: bp(&base).context("現金の基本配分")?,
@@ -323,6 +329,7 @@ impl Form {
                 ath_source,
             });
             plan.assets.push(Asset {
+                sensitivity: row.sensitivity,
                 name,
                 index,
                 base_bp: bp(&base).with_context(|| format!("資産 {number} の基本配分"))?,

@@ -118,3 +118,85 @@ fn curve_tracks_allocation_across_cap_changes() {
         }
     }
 }
+#[test]
+fn sensitivity_examples_and_curve() {
+    let mut i = half();
+    i.data.markets[0].price = 5000;
+    for (s, expected) in Sensitivity::VALUES
+        .into_iter()
+        .zip([500000, 585786, 666667, 738796, 800000])
+    {
+        i.plan.assets[1].sensitivity = s;
+        let r = verify(&i);
+        assert_eq!(r.rows[1].target, expected);
+        let c = Curve::new(&i, 1).unwrap();
+        assert!((c.target(c.drop).unwrap() * 1e6 - expected as f64).abs() < 0.51);
+        assert_eq!(
+            serde_json::from_str::<Input>(&serde_json::to_string(&i).unwrap()).unwrap(),
+            i
+        );
+    }
+    i.plan.assets[1].cap_bp = 6000;
+    assert_eq!(verify(&i).rows[1].target, 600000);
+    i.plan.assets[1].sensitivity = Sensitivity::Zero;
+    i.data.markets[1].price = 5000;
+    assert_eq!(verify(&i).rows[1].target, 333333);
+}
+#[test]
+fn extreme_current_point_is_part_of_curve() {
+    let mut i = half();
+    for m in &mut i.data.markets {
+        m.ath = 6_000_000_000_000_000;
+        m.price = 1
+    }
+    for s in Sensitivity::VALUES {
+        i.plan.assets[1].sensitivity = s;
+        i.plan.assets[2].sensitivity = s;
+        let r = verify(&i);
+        assert_eq!(r.rows[1].target, 500000);
+        let c = Curve::new(&i, 1).unwrap();
+        assert!((c.target(c.drop).unwrap() - 0.5).abs() < 1e-12);
+        assert!(
+            c.points()
+                .iter()
+                .any(|&(x, y)| x == c.drop && (y - 0.5).abs() < 1e-12)
+        );
+    }
+}
+#[test]
+fn proportional_square_roots_preserve_yen_ties() {
+    let mut i = half();
+    i.data.cash = 1;
+    i.data.holdings.iter_mut().for_each(|h| h.quantity = 0);
+    i.plan.assets[1].base_bp = 2500;
+    i.plan.assets[2].base_bp = 7500;
+    for a in i.plan.assets.iter_mut().skip(1) {
+        a.sensitivity = Sensitivity::Half
+    }
+    i.data.markets[0].ath = 18;
+    i.data.markets[1].ath = 2;
+    for m in &mut i.data.markets {
+        m.price = 1
+    }
+    assert_eq!(verify(&i).rows[1].target, 1);
+}
+#[test]
+fn strict_strategy_and_sensitivity() {
+    let mut raw = serde_json::to_value(sample()).unwrap();
+    raw["plan"]["strategy"] = serde_json::json!({"inverse":null});
+    assert!(serde_json::from_value::<Input>(raw).is_err());
+    for v in [
+        "1e-500",
+        "2.00000000000000001",
+        "-1",
+        "2.5",
+        "0.1",
+        "null",
+        "true",
+        "{}",
+        "[]",
+        "\"0.5\"",
+    ] {
+        assert!(serde_json::from_str::<Sensitivity>(v).is_err());
+    }
+}

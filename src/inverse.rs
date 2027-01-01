@@ -4,20 +4,22 @@ use num_bigint::BigUint;
 // Scale every rational weight by the same denominator. This keeps yen
 // allocations exact even at the maximum portfolio value and smallest price.
 pub(super) fn weights(input: &Input, rows: &mut [Row]) -> Vec<BigUint> {
+    let mut radicals: Vec<(u128, BigUint)> = Vec::new();
+    let scale = BigUint::from(10u64).pow(80);
     let denominator: BigUint = input
         .data
         .markets
         .iter()
-        .map(|m| BigUint::from(m.price))
+        .map(|m| BigUint::from(m.price).pow(2))
         .product();
-    let mut raw: Vec<BigUint> = input
+    let factors: Vec<(BigUint, u128)> = input
         .plan
         .assets
         .iter()
         .map(|a| {
             let base = &denominator * a.base_bp;
             if a.name == CASH {
-                return base;
+                return (base * &scale, 1);
             }
             let m = input
                 .data
@@ -25,8 +27,29 @@ pub(super) fn weights(input: &Input, rows: &mut [Row]) -> Vec<BigUint> {
                 .iter()
                 .find(|m| m.asset == a.name)
                 .expect("validated market");
-            base / m.price * m.ath
+            use Sensitivity::*;
+            match a.sensitivity {
+                Zero => (base * &scale, 1),
+                One => (base / m.price * m.ath * &scale, 1),
+                Two => (base / m.price / m.price * m.ath * m.ath * &scale, 1),
+                Half | OneHalf => {
+                    // sqrt(ATH / price) = sqrt(ATH * price) / price.
+                    // Reuse proportional roots to keep equal shares exactly tied.
+                    let r = m.ath as u128 * m.price as u128;
+                    let mut factor = base / m.price;
+                    if a.sensitivity == OneHalf {
+                        factor = factor / m.price * m.ath
+                    }
+                    let (root, divisor) = scaled_root(r, &scale, &mut radicals);
+                    (factor * root, divisor)
+                }
+            }
         })
+        .collect();
+    let common: BigUint = factors.iter().map(|(_, d)| BigUint::from(*d)).product();
+    let mut raw: Vec<BigUint> = factors
+        .into_iter()
+        .map(|(v, d)| v * (&common / d))
         .collect();
     let mut free = FULL;
     let mut sum: BigUint = raw.iter().sum();
@@ -54,6 +77,25 @@ pub(super) fn weights(input: &Input, rows: &mut [Row]) -> Vec<BigUint> {
     raw
 }
 
+fn scaled_root(r: u128, scale: &BigUint, roots: &mut Vec<(u128, BigUint)>) -> (BigUint, u128) {
+    let natural = r.isqrt();
+    if natural * natural == r {
+        return (scale * natural, 1);
+    }
+    for (known, root) in roots.iter() {
+        let (mut a, mut b) = (r, *known);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let (num, den) = (r / a, known / a);
+        if num.isqrt().pow(2) == num && den.isqrt().pow(2) == den {
+            return (root * num.isqrt(), den.isqrt());
+        }
+    }
+    let root = (scale * scale * r).sqrt();
+    roots.push((r, root.clone()));
+    (root, 1)
+}
 pub(super) fn shares(total: u64, weights: &[BigUint]) -> Vec<u64> {
     let sum: BigUint = weights.iter().sum();
     let mut remainders = Vec::with_capacity(weights.len());
@@ -81,6 +123,8 @@ pub struct Curve {
     // Each stage excludes one more capped peer. Suffix sums avoid cancellation.
     stages: Vec<(f64, f64, f64)>,
     pub drop: f64,
+    ratio: f64,
+    sensitivity: Sensitivity,
 }
 impl Curve {
     pub fn new(input: &Input, index: usize) -> Option<Self> {
@@ -88,7 +132,7 @@ impl Curve {
             return None;
         }
         let mut peers = Vec::new();
-        let mut drop = None;
+        let mut current = None;
         for (n, a) in input.plan.assets.iter().enumerate() {
             let ratio = if n == 0 {
                 1.
@@ -100,9 +144,12 @@ impl Curve {
                 m.price as f64 / m.ath as f64
             };
             if n == index {
-                drop = Some(1. - ratio)
+                current = Some(ratio)
             } else if a.base_bp > 0 {
-                peers.push((a.base_bp as f64 / ratio, a.cap_bp as f64))
+                peers.push((
+                    a.base_bp as f64 * a.sensitivity.multiplier(1. / ratio),
+                    a.cap_bp as f64,
+                ))
             }
         }
         peers.sort_by(|(w, c), (v, d)| (c / w).total_cmp(&(d / v)));
@@ -117,14 +164,35 @@ impl Curve {
             base: a.base_bp as f64,
             cap: a.cap_bp as f64,
             stages,
-            drop: drop?,
+            drop: 1. - current?,
+            ratio: current?,
+            sensitivity: a.sensitivity,
         })
+    }
+    pub fn points(&self) -> Vec<(f64, f64)> {
+        let mut drops: Vec<_> = (0..=400)
+            .map(|j| 1. - (1. - j as f64 / 401.).powi(4))
+            .collect();
+        drops.extend((32..=53).map(|n| 1. - 2f64.powi(-n)));
+        drops.push(self.drop);
+        drops.sort_by(f64::total_cmp);
+        drops.dedup();
+        drops
+            .into_iter()
+            .filter_map(|x| Some((x, self.target(x)?)))
+            .collect()
     }
     pub fn target(&self, drop: f64) -> Option<f64> {
         if !(0.0..1.0).contains(&drop) {
             return None;
         }
-        let own = self.base / (1. - drop);
+        // Subtracting a near-total drawdown from one loses price precision.
+        let ratio = if drop == self.drop {
+            self.ratio
+        } else {
+            1. - drop
+        };
+        let own = self.base * self.sensitivity.multiplier(1. / ratio);
         let mut free = FULL as f64;
         for &(others, weight, cap) in &self.stages {
             let sum = own + others;

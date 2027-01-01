@@ -3,7 +3,7 @@ use alloc_tilt::*;
 use anyhow::Result;
 use gpui::{App, Context, Div, SharedString, Window, div, prelude::*, px, relative, rgb};
 
-const FORMULA: &str = "逆数配分　基本配分 × 最高値 ÷ 現在値を重みに、全体を100%にします。現金は倍率1。上限に達した資産を固定し、残りを比例配分します。";
+const FORMULA: &str = "逆数配分　基本配分 × (最高値 ÷ 現在値) の感応度乗を重みに、全体を100%にします。現金は倍率1。上限に達した資産を固定し、残りを比例配分します。";
 enum Page {
     Unavailable,
     Edit,
@@ -176,6 +176,91 @@ impl Dashboard {
             )
             .child(bars)
     }
+    fn slider(&self, n: usize, cx: &mut Context<Self>) -> Div {
+        use gpui::{MouseButton, MouseMoveEvent};
+        let selected = self.form.assets[n].sensitivity;
+        let track = div()
+            .flex()
+            .w_full()
+            .max_w(px(396.))
+            .id(("sensitivity", n))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, _| {
+                    if let Some(row) = s.form.assets.get_mut(n) {
+                        row.dragging = false
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, _| {
+                    if let Some(row) = s.form.assets.get_mut(n) {
+                        row.dragging = false
+                    }
+                }),
+            )
+            .children(Sensitivity::VALUES.map(|value| {
+                let active = value == selected;
+                let step = f64::from(value);
+                div()
+                    .flex_1()
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .debug_selector(move || format!("感応度 {n} {step}"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            let row = &mut s.form.assets[n];
+                            row.dragging = true;
+                            row.sensitivity = value;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                        let row = &mut s.form.assets[n];
+                        if row.dragging
+                            && e.pressed_button == Some(MouseButton::Left)
+                            && row.sensitivity != value
+                        {
+                            row.sensitivity = value;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .h(px(24.))
+                            .child(div().flex_1().h(px(4.)).bg(rgb(if step == 0. {
+                                0xffffff
+                            } else if step <= f64::from(selected) {
+                                0x087467
+                            } else {
+                                0xc8d9da
+                            })))
+                            .child(
+                                div()
+                                    .size(px(if active { 18. } else { 9. }))
+                                    .rounded_full()
+                                    .bg(rgb(if active { 0x087467 } else { 0x789696 })),
+                            )
+                            .child(div().flex_1().h(px(4.)).bg(rgb(if step == 2. {
+                                0xffffff
+                            } else if step < f64::from(selected) {
+                                0x087467
+                            } else {
+                                0xc8d9da
+                            }))),
+                    )
+                    .child(format!("{step:.1}"))
+            }));
+        stack().gap_1().child(format!("下落への感応度　{:.1}",f64::from(selected))).child(track)
+            .child(muted("0 は自分の下落を反映せず、1 は逆数、2 は逆数の2乗です。他の資産の下落でも配分は変わります。"))
+    }
     fn edit(&self, cx: &mut Context<Self>, preview: &Option<(Input, Report)>) -> Div {
         let legacy = self.form.strategy.legacy();
         let account=card().child(title("1　現金と基本配分"))
@@ -221,6 +306,7 @@ impl Dashboard {
                         },
                     ]))
                     .child(muted(price_day("現在値", f.price_date(4, cx))))
+                    .when(!legacy, |d| d.child(self.slider(n, cx)))
                     .when(!legacy, |d| match preview {
                         Some((i, r)) => d.child(crate::chart::plot(i, n + 1, &r.rows[n + 1])),
                         None => d.child(
@@ -497,12 +583,13 @@ fn detail(i: &Input, r: &Report, narrow: bool) -> Div {
             card()
                 .child(title(a.name.clone()))
                 .child(format!(
-                    "{}　基本 {}% × {} ÷ {}（倍率 {:.5}）",
+                    "{}　基本 {}% × ({} ÷ {}) ^ {:.1}（倍率 {:.5}）",
                     a.index,
                     percent(a.base_bp),
                     m.ath,
                     m.price,
-                    m.ath as f64 / m.price as f64
+                    f64::from(a.sensitivity),
+                    a.sensitivity.multiplier(m.ath as f64 / m.price as f64)
                 ))
                 .child(crate::chart::plot(i, n, row))
         }
@@ -542,6 +629,9 @@ impl Render for Dashboard {
                 let report = input.calculate(today()).ok()?;
                 Some((input, report))
             });
+        if preview.is_some() {
+            self.error.clear();
+        }
         let mut nav = line().child(title(if self.demo {
             "Alloc Tilt　／　架空データ"
         } else {
@@ -794,6 +884,8 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
     click(cx, "現金残高（円）");
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("240000");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert!(s.error.is_empty()));
     let previous = cx.debug_bounds("計算して確認").unwrap().center();
     click(cx, "計算して確認");
     view.read_with(cx, |s, _| {
@@ -825,4 +917,36 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
         cx.simulate_keystrokes("tab");
     }
     view.read_with(cx, |s, _| assert!(s.form.scroll.offset().y < px(0.)));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn sensitivity_drag(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left, size};
+    let (view, cx) = cx.add_window_view(|_, cx| Dashboard {
+        demo: true,
+        history: vec![],
+        form: Form::new(Some(&sample()), cx),
+        page: Page::Edit,
+        error: String::new(),
+    });
+    cx.simulate_resize(size(px(1120.), px(1500.)));
+    cx.run_until_parked();
+    let begin = cx.debug_bounds("感応度 0 0.5").unwrap().center();
+    let end = cx.debug_bounds("感応度 0 2").unwrap().center();
+    cx.simulate_mouse_down(begin, Left, Modifiers::default());
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert_eq!(s.form.assets[0].sensitivity, Sensitivity::Half)
+    });
+    cx.simulate_mouse_move(end, Left, Modifiers::default());
+    cx.simulate_mouse_up(end, Left, Modifiers::default());
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        let input = s.form.read(cx).unwrap();
+        assert_eq!(input.plan.assets[1].sensitivity, Sensitivity::Two);
+        assert!(!s.form.assets[0].dragging);
+        assert_eq!(s.form.assets[1].sensitivity, Sensitivity::One);
+        assert!(input.calculate(today()).unwrap().rows[1].target > 552525);
+    });
 }
