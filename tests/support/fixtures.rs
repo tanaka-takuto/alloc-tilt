@@ -30,7 +30,7 @@ pub fn legacy_sample() -> Input {
             source: source.clone(),
             cash: 200000,
             markets: vec![],
-            holdings: vec![],
+            holdings: vec![],positions:vec![],
         },
     };
     for (name, base, price, quantity) in [
@@ -58,7 +58,7 @@ pub fn legacy_sample() -> Input {
         input.plan.products.push(Product {
             name: product.clone(),
             asset: name.into(),
-            unit: 10000,
+            unit: Some(10000),
         });
         input.data.markets.push(Market {
             asset: name.into(),
@@ -75,6 +75,19 @@ pub fn legacy_sample() -> Input {
             nav: 10000,
             date: date.clone(),
             source: source.clone(),
+        });
+    }
+    input
+}
+
+pub fn weighted_sample() -> Input {
+    let mut input = sample().current();
+    for (n, p) in input.data.positions.iter_mut().enumerate() {
+        let h=p.quote.as_mut().unwrap();
+        h.peak = Some(Peak {
+            nav: if n == 0 { 12821 } else { 10638 },
+            date: (today() - time::Duration::days(30)).to_string(),
+            source: "架空の最高値".into(),
         });
     }
     input

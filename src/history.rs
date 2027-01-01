@@ -16,7 +16,7 @@ record!(Snapshot {
     as_of: String,
     saved_at: i64,
     input: Input,
-    report: Report
+    report: Option<Report>
 });
 record!(Entry {
     snapshot: Snapshot,
@@ -180,7 +180,7 @@ impl Directory {
                     && s.revision == revision
                     && s.previous == history.last().map_or("", |h| &h.checksum)
                     && digest(s)? == entry.checksum
-                    && s.input.calculate(parse(&s.as_of)?)? == s.report,
+                    && s.input.evaluate(parse(&s.as_of)?)? == s.report,
                 "履歴 {revision} の整合性を確認できません"
             );
             read.0.push((p.clone(), meta));
@@ -197,7 +197,7 @@ impl Directory {
         );
         input.check_update(history.last())?;
         let date = today();
-        let report = input.calculate(date)?;
+        let report = input.evaluate(date)?;
         let snapshot = Snapshot {
             version: input.plan.version(),
             revision: history.len() + 1,
@@ -288,10 +288,49 @@ impl Input {
     pub fn check_update(&self, last: Option<&Entry>) -> Result<()> {
         let Some(last) = last else { return Ok(()) };
         let old = &last.snapshot.input;
+        if old.data.missing() {
+            return Ok(());
+        }
+        ensure!(
+            !self.data.missing(),
+            "保有資産が登録済みです。計算して一緒に保存してください"
+        );
         ensure!(
             self.data.date >= old.data.date,
             "保有日が前回より古くなっています"
         );
+        if self.plan.strategy == Strategy::Weighted {
+            let prior_input = old.current();
+            for pos in &self.data.positions {
+                let Some(h) = &pos.quote else { continue };
+                if let Some(prev) = prior_input
+                    .data
+                    .positions
+                    .iter()
+                    .find(|p| name_key(&p.product) == name_key(&pos.product))
+                    .and_then(|p| p.quote.as_ref())
+                {
+                    ensure!(
+                        h.date >= prev.date,
+                        "現在値の日付が前回より古くなっています"
+                    );
+                    if let (Some(peak), Some(prior)) = (&h.peak, &prev.peak) {
+                        ensure!(
+                            if peak.nav == prior.nav {
+                                peak.date == prior.date
+                            } else {
+                                peak.nav > prior.nav
+                                    && (peak.date > prev.date
+                                        || peak.date == h.date
+                                            && h.date == prev.date
+                                            && h.date == today().to_string())
+                            },
+                            "商品の最高値・日付が前回と矛盾しています"
+                        );
+                    }
+                }
+            }
+        }
         let holdings: std::collections::HashMap<_, _> = old
             .data
             .holdings
@@ -471,3 +510,31 @@ fn legacy_and_inverse_replay_in_one_history() {
 
 mod location;
 pub use location::Store;
+
+#[test]
+fn allocation_then_prices_preserve_old_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        temp.path().canonicalize().unwrap(),
+        File::open(temp.path()).unwrap(),
+    );
+    let mut plan = weighted_sample();
+    plan.data = Data::absent();
+    plan.plan.products.clear();
+    let first = store.save(None, plan.clone()).unwrap();
+    assert!(first.snapshot.report.is_none());
+    assert_eq!(store.load().unwrap(), std::slice::from_ref(&first));
+    let second = store.save(Some(&first), weighted_sample()).unwrap();
+    assert!(store.save(Some(&second), plan).is_err());
+    let mut reduced = weighted_sample();
+    reduced.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav -= 1;
+    assert!(store.save(Some(&second), reduced).is_err());
+    assert_eq!(store.load().unwrap(), [first, second]);
+}

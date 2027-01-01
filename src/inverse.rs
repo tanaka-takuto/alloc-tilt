@@ -47,10 +47,17 @@ pub(super) fn weights(input: &Input, rows: &mut [Row]) -> Vec<BigUint> {
         })
         .collect();
     let common: BigUint = factors.iter().map(|(_, d)| BigUint::from(*d)).product();
-    let mut raw: Vec<BigUint> = factors
+    let raw: Vec<BigUint> = factors
         .into_iter()
         .map(|(v, d)| v * (&common / d))
         .collect();
+    capped(input, rows, raw)
+}
+pub(super) fn weighted(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint>> {
+    let raw = weighted::raw_weights(input, rows)?;
+    Ok(capped(input, rows, raw))
+}
+fn capped(input: &Input, rows: &mut [Row], mut raw: Vec<BigUint>) -> Vec<BigUint> {
     let mut free = FULL;
     let mut sum: BigUint = raw.iter().sum();
     for row in rows.iter_mut() {
@@ -136,6 +143,8 @@ impl Curve {
         for (n, a) in input.plan.assets.iter().enumerate() {
             let ratio = if n == 0 {
                 1.
+            } else if input.plan.strategy == Strategy::Weighted {
+                input.remaining_float(&a.name)?
             } else {
                 let m = input.data.markets.iter().find(|m| m.asset == a.name)?;
                 if m.price == 0 || m.price > m.ath {

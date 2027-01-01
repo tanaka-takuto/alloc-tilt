@@ -3,14 +3,14 @@ use sha2::{Digest, Sha256};
 include!("support/fixtures.rs");
 
 fn seed(home: &tempfile::TempDir) -> serde_json::Value {
-    let input = sample();
+    let input = weighted_sample();
     let snapshot = Snapshot {
         version: input.plan.version(),
         revision: 1,
         previous: String::new(),
         as_of: today().to_string(),
         saved_at: 0,
-        report: input.calculate(today()).unwrap(),
+        report: Some(input.calculate(today()).unwrap()),
         input,
     };
     let checksum = format!(
@@ -71,8 +71,7 @@ fn workflow() {
     foreign["demo"] = json!(true);
     run("import", &foreign, false);
     let data = &update["data"];
-    let holding = &data["holdings"][0];
-    let market = &data["markets"][0];
+    let h = &data["positions"][0];
     for (path, array) in [
         ("", json!([false, update["checksum"], 1, data])),
         (
@@ -81,30 +80,22 @@ fn workflow() {
                 data["date"],
                 data["source"],
                 data["cash"],
-                data["markets"],
-                data["holdings"]
+                [],
+                [],
+                data["positions"]
             ]),
         ),
         (
-            "/data/holdings/0",
-            json!([
-                holding["product"],
-                holding["nav"],
-                holding["quantity"],
-                holding["date"],
-                holding["source"]
-            ]),
+            "/data/positions/0",
+            json!([h["product"], h["value"], h["quote"]]),
         ),
         (
-            "/data/markets/0",
+            "/data/positions/0/quote",
             json!([
-                market["asset"],
-                market["price"],
-                market["date"],
-                market["source"],
-                market["ath"],
-                market["ath_date"],
-                market["ath_source"]
+                10000,
+                h["quote"]["date"],
+                h["quote"]["source"],
+                h["quote"]["peak"]
             ]),
         ),
     ] {
@@ -126,9 +117,9 @@ fn workflow() {
     update["plan"] = sample["plan"].clone();
     run("import", &update, false);
     update.as_object_mut().unwrap().remove("plan");
-    update["data"]["markets"][0]["ath"] = json!(9000);
+    update["data"]["positions"][0]["quote"]["peak"]["nav"] = json!(9000);
     run("validate", &update, false);
-    update["data"]["markets"][0]["ath"] = json!(10000);
+    update["data"]["positions"][0]["quote"]["peak"]["nav"] = json!(12821);
     update["data"]["cash"] = json!(10);
     let preview = run("validate", &update, true);
     let second = run("import", &update, true);
@@ -315,4 +306,60 @@ fn obsolete_commands_do_not_access_portfolio() {
         std::fs::read(old.join("000000000001.json")).unwrap(),
         b"keep"
     );
+}
+
+#[test]
+fn valuation_only_then_quotes_and_totals() {
+    let home = tempfile::tempdir().unwrap();
+    seed(&home);
+    let run = |cmd: &str, input: Option<&Value>| {
+        let mut proc = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+            .env("HOME", home.path())
+            .arg(cmd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(input) = input {
+            proc.stdin
+                .take()
+                .unwrap()
+                .write_all(input.to_string().as_bytes())
+                .unwrap();
+        }
+        let result = proc.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let mut update = run("template", None);
+    for field in ["quantity", "unit"] {
+        assert!(!update.to_string().contains(field))
+    }
+    let p = &mut update["data"]["positions"][0];
+    p["value"] = json!(700000);
+    let quote = p.as_object_mut().unwrap().remove("quote").unwrap();
+    let preview = run("validate", Some(&update));
+    assert_eq!(preview["total"], 1200000);
+    assert!(preview["report"].is_null());
+    run("import", Some(&update));
+    let partial = run("show", None);
+    assert_eq!(partial["total"], 1200000);
+    assert!(partial.get("rebalance").is_none());
+    let mut fresh = run("template", None);
+    fresh["data"]["positions"][0]["quote"] = quote;
+    let report = run("validate", Some(&fresh));
+    run("import", Some(&fresh));
+    let shown = run("show", None);
+    assert_eq!(shown["report"], report);
+    let reb = &shown["rebalance"];
+    assert_eq!(
+        reb["sell"].as_i64().unwrap() - reb["buy"].as_i64().unwrap(),
+        report["rows"][0]["trade"].as_i64().unwrap()
+    );
+    assert_eq!(run("history", None)[1]["total"], 1200000);
 }

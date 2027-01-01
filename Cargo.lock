@@ -114,6 +114,8 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "num-bigint",
+ "num-rational",
+ "num-traits",
  "rustix",
  "serde",
  "serde_json",

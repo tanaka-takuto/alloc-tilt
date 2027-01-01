@@ -51,7 +51,7 @@ fn reject_invalid_inputs() {
         |i| i.data.markets[0].ath_date = "0000-01-01".into(),
         |i| i.data.holdings[0].date = (today() - time::Duration::days(8)).to_string(),
         |i| i.data.source.clear(),
-        |i| i.plan.products[0].unit = 0,
+        |i| i.plan.products[0].unit = Some(0),
         |i| i.plan.assets[1].steps.reverse(),
         |i| i.plan.assets[1].base_bp = 4000,
         |i| i.plan.funding = "未登録".into(),
@@ -78,7 +78,7 @@ fn non_cash_funding_and_multiple_products() {
     i.plan.assets[2].steps.clear();
     let mut p = i.plan.products[0].clone();
     p.name = "追加分".into();
-    p.unit = 1;
+    p.unit = Some(1);
     let mut h = i.data.holdings[0].clone();
     h.product = p.name.clone();
     h.quantity = 10;
@@ -126,7 +126,7 @@ fn ath_date_is_first_record() {
             previous: String::new(),
             saved_at: 0,
             as_of: today().to_string(),
-            report: i.calculate(today()).unwrap(),
+            report: Some(i.calculate(today()).unwrap()),
             input: i.clone(),
         },
         checksum: String::new(),
