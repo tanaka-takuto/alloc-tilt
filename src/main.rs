@@ -1,3 +1,4 @@
+mod chart;
 mod cli;
 use std::io::Write;
 mod field;

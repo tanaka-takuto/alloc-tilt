@@ -3,6 +3,7 @@ use alloc_tilt::*;
 use anyhow::Result;
 use gpui::{App, Context, Div, SharedString, Window, div, prelude::*, px, relative, rgb};
 
+const FORMULA: &str = "逆数配分　基本配分 × 最高値 ÷ 現在値を重みに、全体を100%にします。現金は倍率1。上限に達した資産を固定し、残りを比例配分します。";
 enum Page {
     Unavailable,
     Edit,
@@ -108,7 +109,7 @@ impl Dashboard {
         };
         Ok(())
     }
-    fn allocation_panel(&self, cx: &App) -> Div {
+    fn allocation_panel(&self, cx: &App, report: Option<&Report>) -> Div {
         let allocations = self.form.allocations(cx);
         let sum: u64 = allocations.iter().filter_map(|(_, v)| *v).sum();
         let incomplete = allocations.iter().any(|(_, v)| v.is_none());
@@ -121,10 +122,6 @@ impl Dashboard {
         } else {
             "設定済み".into()
         };
-        let report = self.form.read(cx).ok().and_then(|input| {
-            input.check_update(self.history.last()).ok()?;
-            input.calculate(today()).ok()
-        });
         let mut bars = stack()
             .flex_shrink_1()
             .min_h_0()
@@ -179,13 +176,19 @@ impl Dashboard {
             )
             .child(bars)
     }
-    fn edit(&self, cx: &mut Context<Self>) -> Div {
-        let account = card()
-.child(title("1　現金と基本配分"))
-.child(muted("日付は YYYY-MM-DD。基本配分の合計を現金込みで100%にします。原資には「現金」または資産名を入力します。"))
-.child(self.form.account.render(["現金残高（円）","残高・数量の確認日","保有状況の取得元","現金の基本配分（%）","上乗せの原資"]));
-        let mut view=stack().child(account)
- .child(title("2　資産と下落時のルール")).child(muted("例　10=2, 20=5 は10%下落で2ポイント、20%下落で合計5ポイント追加。上乗せしない資産と原資は空欄。指数は現在値と最高値を同じ尺度の整数で入力します。現在値と基準価額は入力日に自動で日付が付きます。"));
+    fn edit(&self, cx: &mut Context<Self>, preview: &Option<(Input, Report)>) -> Div {
+        let legacy = self.form.strategy.legacy();
+        let account=card().child(title("1　現金と基本配分"))
+            .child(muted(if legacy{"旧方式・段階別　原資は「現金」または資産名です。"}else{FORMULA}))
+            .child(muted("基本配分を合計100%にします。日付は YYYY-MM-DD。上限は基本配分以上、空欄は制限なし。"))
+            .child(self.form.account.render(["現金残高（円）","残高・数量の確認日","保有状況の取得元","現金の基本配分（%）",if legacy{"上乗せの原資"}else{""},if legacy{""}else{"現金の上限（%・任意）"}]));
+        let mut view=stack().child(account).child(title("2　資産と指数"))
+            .child(muted("現在値と最高値は同じ尺度の整数で入力します。現在値・基準価額は入力日に自動で日付が付きます。"));
+        if legacy {
+            view=view.child(muted("旧方式の例　10=2, 20=5 は10%下落で2ポイント、20%下落で合計5ポイント追加。原資は空欄。"))
+                .child(line().child(button("逆数配分に切り替えて試算",cx,|s,_|{s.form.strategy=Strategy::Inverse; Ok(())})))
+                .child(muted("切り替えると段階と原資を外し、設定済みの上限を使います。保存するまでは変更を破棄できます。"));
+        }
         for (n, f) in self.form.assets.iter().enumerate() {
             view = view.child(
                 card()
@@ -201,15 +204,30 @@ impl Dashboard {
                         "資産名",
                         "指数名・価格の種類・尺度",
                         "基本配分（%）",
-                        "配分上限（%）",
+                        if legacy {
+                            "配分上限（%）"
+                        } else {
+                            "配分上限（%・任意）"
+                        },
                         "現在値",
                         "現在値の取得元",
                         "過去最高値（ATH）",
                         "最高値の日付",
                         "最高値の取得元",
-                        "段階別ルール（下落率%=上乗せポイント）",
+                        if legacy {
+                            "段階別ルール（下落率%=上乗せポイント）"
+                        } else {
+                            ""
+                        },
                     ]))
-                    .child(muted(price_day("現在値", f.price_date(4, cx)))),
+                    .child(muted(price_day("現在値", f.price_date(4, cx))))
+                    .when(!legacy, |d| match preview {
+                        Some((i, r)) => d.child(crate::chart::plot(i, n + 1, &r.rows[n + 1])),
+                        None => d.child(
+                            muted("全項目が有効になると、下落率と動的目標の曲線を表示します。")
+                                .h(px(223.)),
+                        ),
+                    }),
             )
         }
         let add = button("＋ 資産を追加", cx, |s, cx| {
@@ -319,17 +337,25 @@ fn detail(i: &Input, r: &Report, narrow: bool) -> Div {
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(money(r.total)),
             )
-            .child(format!(
-                "原資　{}　　上限適用後の希望 +{} pt　　実際の上乗せ +{} pt　{}",
-                i.plan.funding,
-                percent(r.requested_bp),
-                percent(r.funded_bp),
-                if r.funded_bp < r.requested_bp {
-                    "原資不足のため比例配分"
-                } else {
-                    ""
-                }
-            )),
+            .child(if i.plan.strategy.legacy() {
+                format!(
+                    "旧方式・原資　{}　　上限適用後の希望 +{} pt　　実際の上乗せ +{} pt　{}",
+                    i.plan.funding,
+                    percent(r.requested_bp),
+                    percent(r.funded_bp),
+                    if r.funded_bp < r.requested_bp {
+                        "原資不足のため比例配分"
+                    } else {
+                        ""
+                    }
+                )
+            } else {
+                format!(
+                    "{}　現金は{}",
+                    FORMULA,
+                    crate::chart::cap_text(i.plan.assets[0].cap_bp, &r.rows[0])
+                )
+            }),
     );
     let stacked = narrow || r.total >= 100_000_000_000;
     let widths = [162., 145., 86., 86., 86., 145., 194.];
@@ -432,7 +458,7 @@ fn detail(i: &Input, r: &Report, narrow: bool) -> Div {
         );
     }
     body=body.child(table).child(title("計算の根拠")).child(muted("差額は目標額から保有額を引いた金額です。手数料・税は含みません。注文はご自身で行ってください。"));
-    for (a, row) in i.plan.assets.iter().zip(&r.rows) {
+    for (n, (a, row)) in i.plan.assets.iter().zip(&r.rows).enumerate() {
         let Some(m) = i.data.markets.iter().find(|m| m.asset == a.name) else {
             continue;
         };
@@ -440,36 +466,50 @@ fn detail(i: &Input, r: &Report, narrow: bool) -> Div {
             || "該当なし".into(),
             |s| format!("{}% 以上 → +{} pt", percent(s.drop_bp), percent(s.add_bp)),
         );
-        let mut block = card()
-            .child(title(format!(
-                "{}　　下落率 {}%　　配分上限 {}%",
-                a.name,
-                percent(row.drop_bp),
-                percent(a.cap_bp)
-            )))
-            .child(format!(
-                "{}　　適用段階　{}　　上限適用後 +{} pt　　配分変化 {:+.2} pt",
-                a.index,
-                rule,
-                percent(row.requested_bp),
-                (row.target_bp as f64 - row.base_bp as f64) / 100.
-            ))
-            .child(muted(format!(
-                "現在値 {}（{}・{}）　／　過去最高値 {}（{}・{}）",
-                m.price, m.date, m.source, m.ath, m.ath_date, m.ath_source
-            )))
-            .child(muted(format!(
-                "全ルール　{}",
-                if a.steps.is_empty() {
-                    "なし".into()
-                } else {
-                    a.steps
-                        .iter()
-                        .map(|s| format!("{}% → +{} pt", percent(s.drop_bp), percent(s.add_bp)))
-                        .collect::<Vec<_>>()
-                        .join("　")
-                }
-            )));
+        let mut block = if i.plan.strategy.legacy() {
+            card()
+                .child(title(format!(
+                    "{}　　下落率 {}%　　配分上限 {}%",
+                    a.name,
+                    percent(row.drop_bp),
+                    percent(a.cap_bp)
+                )))
+                .child(format!(
+                    "{}　　適用段階　{}　　上限適用後 +{} pt　　配分変化 {:+.2} pt",
+                    a.index,
+                    rule,
+                    percent(row.requested_bp),
+                    (row.target_bp as f64 - row.base_bp as f64) / 100.
+                ))
+                .child(muted(format!(
+                    "全ルール　{}",
+                    if a.steps.is_empty() {
+                        "なし".into()
+                    } else {
+                        a.steps
+                            .iter()
+                            .map(|s| format!("{}% → +{} pt", percent(s.drop_bp), percent(s.add_bp)))
+                            .collect::<Vec<_>>()
+                            .join("　")
+                    }
+                )))
+        } else {
+            card()
+                .child(title(a.name.clone()))
+                .child(format!(
+                    "{}　基本 {}% × {} ÷ {}（倍率 {:.5}）",
+                    a.index,
+                    percent(a.base_bp),
+                    m.ath,
+                    m.price,
+                    m.ath as f64 / m.price as f64
+                ))
+                .child(crate::chart::plot(i, n, row))
+        }
+        .child(muted(format!(
+            "現在値 {}（{}・{}）　／　過去最高値 {}（{}・{}）",
+            m.price, m.date, m.source, m.ath, m.ath_date, m.ath_source
+        )));
         for p in i.plan.products.iter().filter(|p| p.asset == a.name) {
             let h = i
                 .data
@@ -494,6 +534,14 @@ fn detail(i: &Input, r: &Report, narrow: bool) -> Div {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = window.viewport_size().width < px(1020.);
+        let preview = matches!(self.page, Page::Edit)
+            .then(|| self.form.read(cx))
+            .and_then(Result::ok)
+            .and_then(|input| {
+                input.check_update(self.history.last()).ok()?;
+                let report = input.calculate(today()).ok()?;
+                Some((input, report))
+            });
         let mut nav = line().child(title(if self.demo {
             "Alloc Tilt　／　架空データ"
         } else {
@@ -505,7 +553,8 @@ impl Render for Dashboard {
                 let mut start = card()
                     .p_8()
                     .child(title("最初の配分を設定しましょう"))
-                    .child("現金と保有商品を登録し、資産ごとの目標と下落時のルールを決めます。")
+                    .child("現金と商品を登録し、基本配分と任意の上限を決めます。")
+                    .child(muted(FORMULA))
                     .child(muted(
                         "保存する前に目標額と売買差額を確認できます。自動発注は行いません。",
                     ));
@@ -546,7 +595,7 @@ impl Render for Dashboard {
                         s.reload(cx)
                     }))
                     .child("未保存");
-                (1, self.edit(cx))
+                (1, self.edit(cx,&preview))
             }
             Page::Preview(i, r) => {
                 nav = nav
@@ -658,7 +707,11 @@ impl Render for Dashboard {
                     .min_h_0()
                     .when(narrow, |d| d.flex_col())
                     .when(narrow && key == 1, |d| {
-                        d.child(self.allocation_panel(cx).h(px(174.)).max_h(relative(0.38)))
+                        d.child(
+                            self.allocation_panel(cx, preview.as_ref().map(|(_, r)| r))
+                                .h(px(174.))
+                                .max_h(relative(0.38)),
+                        )
                     })
                     .child(
                         div()
@@ -683,7 +736,12 @@ impl Render for Dashboard {
                             .child(div().p_5().child(body)),
                     )
                     .when(!narrow && key == 1, |d| {
-                        d.child(self.allocation_panel(cx).w(px(290.)).my_5().mr_5())
+                        d.child(
+                            self.allocation_panel(cx, preview.as_ref().map(|(_, r)| r))
+                                .w(px(290.))
+                                .my_5()
+                                .mr_5(),
+                        )
                     }),
             )
     }

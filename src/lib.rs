@@ -24,23 +24,43 @@ fn named_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d.deserialize_map(Object(std::marker::PhantomData))
 }
 
+mod inverse;
+pub use inverse::Curve;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Strategy {
+    #[default]
+    Tiered,
+    Inverse,
+}
+impl Strategy {
+    pub fn legacy(&self) -> bool {
+        *self == Self::Tiered
+    }
+    pub fn version(self) -> u32 {
+        if self.legacy() { 1 } else { 2 }
+    }
+}
 macro_rules! record {
-    ($name:ident {$($field:ident:$ty:ty),* $(,)?}) => {
+    ($name:ident {$( $(#[$attr:meta])* $field:ident:$ty:ty),* $(,)?}) => {
         #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-        pub struct $name {$(pub $field:$ty),*}
+        pub struct $name {$( $(#[$attr])* pub $field:$ty),*}
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(d:D) -> std::result::Result<Self,D::Error> {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
-                struct Fields {$($field:$ty),*}
+                struct Fields {$( $(#[$attr])* $field:$ty),*}
                 let Fields {$($field),*} = named_record(d)?;
                 Ok(Self {$($field),*})
             }
         }
     };
 }
-record!(Plan { funding:String, assets:Vec<Asset>, products:Vec<Product> });
-record!(Asset {name:String, index:String, base_bp:u64, cap_bp:u64, steps:Vec<Step>});
+record!(Plan { #[serde(default,skip_serializing_if="Strategy::legacy")] strategy:Strategy, funding:String, assets:Vec<Asset>, products:Vec<Product> });
+fn unlimited() -> u64 {
+    FULL
+}
+record!(Asset {name:String, index:String, base_bp:u64, #[serde(default="unlimited")]cap_bp:u64, steps:Vec<Step>});
 record!(Step {
     drop_bp: u64,
     add_bp: u64
@@ -72,7 +92,7 @@ record!(Input {
     data: Data
 });
 record!(Report {total:u64, requested_bp:u64, funded_bp:u64, rows:Vec<Row>});
-record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,drop_bp:u64,matched:Option<Step>,requested_bp:u64});
+record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,drop_bp:u64,matched:Option<Step>,requested_bp:u64,#[serde(default,skip_serializing_if="Option::is_none")]target_pct_1e5:Option<u64>,#[serde(default,skip_serializing_if="Option::is_none")]cap_applied:Option<bool>});
 pub const CASH: &str = "現金";
 pub const FULL: u64 = 10000;
 pub const MAX: u64 = 9_000_000_000_000_000;
@@ -164,6 +184,12 @@ impl Input {
         let Self { plan, data } = self;
         fresh(&data.date, &data.source, as_of).context("保有状況の日付・取得元")?;
         ensure!(data.cash <= MAX, "現金が上限を超えています");
+        if plan.strategy == Strategy::Inverse {
+            ensure!(
+                plan.funding.is_empty() && plan.assets.iter().all(|a| a.steps.is_empty()),
+                "逆数配分に段階別ルール・原資は指定できません"
+            );
+        }
         let mut names = HashSet::new();
         let mut rows = Vec::new();
         ensure!(
@@ -247,6 +273,8 @@ impl Input {
                 base_bp: a.base_bp,
                 target_bp: a.base_bp,
                 target: 0,
+                target_pct_1e5: None,
+                cap_applied: None,
                 trade: 0,
                 drop_bp,
                 matched,
@@ -261,10 +289,6 @@ impl Input {
             rows.iter().map(|r| r.base_bp).sum::<u64>() == FULL,
             "基本配分の合計を100%にしてください"
         );
-        let fund = rows
-            .iter()
-            .position(|r| r.asset == plan.funding)
-            .context("原資に登録済みの資産名を指定してください")?;
         let mut products = HashSet::new();
         ensure!(
             plan.products.len() == data.holdings.len() && plan.products.len() <= 1000,
@@ -305,14 +329,32 @@ impl Input {
             total > 0,
             "総資産額が0円です。数量または現金を入力してください"
         );
-        let requests: Vec<_> = rows.iter().map(|r| r.requested_bp).collect();
-        let requested_bp = requests.iter().sum::<u64>();
-        let funded_bp = requested_bp.min(rows[fund].base_bp);
-        rows[fund].target_bp -= funded_bp;
-        for (r, extra) in rows.iter_mut().zip(distribute(funded_bp, &requests)) {
-            r.target_bp += extra
-        }
-        let targets = distribute(total, &rows.iter().map(|r| r.target_bp).collect::<Vec<_>>());
+        let (requested_bp, funded_bp, targets) = if plan.strategy == Strategy::Inverse {
+            let weights = inverse::weights(self, &mut rows);
+            for ((row, bp), pct) in rows
+                .iter_mut()
+                .zip(inverse::shares(FULL, &weights))
+                .zip(inverse::shares(10_000_000, &weights))
+            {
+                row.target_bp = bp;
+                row.target_pct_1e5 = Some(pct);
+            }
+            (0, 0, inverse::shares(total, &weights))
+        } else {
+            let fund = rows
+                .iter()
+                .position(|r| r.asset == plan.funding)
+                .context("原資に登録済みの資産名を指定してください")?;
+            let requests: Vec<_> = rows.iter().map(|r| r.requested_bp).collect();
+            let requested_bp = requests.iter().sum::<u64>();
+            let funded_bp = requested_bp.min(rows[fund].base_bp);
+            rows[fund].target_bp -= funded_bp;
+            for (r, extra) in rows.iter_mut().zip(distribute(funded_bp, &requests)) {
+                r.target_bp += extra
+            }
+            let targets = distribute(total, &rows.iter().map(|r| r.target_bp).collect::<Vec<_>>());
+            (requested_bp, funded_bp, targets)
+        };
         let current = distribute(FULL, &rows.iter().map(|r| r.value).collect::<Vec<_>>());
         for ((r, target), ratio) in rows.iter_mut().zip(targets).zip(current) {
             r.current_bp = ratio;
@@ -328,10 +370,21 @@ impl Input {
     }
 }
 pub fn sample() -> Input {
+    let mut input = legacy_sample();
+    input.plan.strategy = Strategy::Inverse;
+    input.plan.funding.clear();
+    for a in &mut input.plan.assets {
+        a.steps.clear();
+        a.cap_bp = FULL;
+    }
+    input
+}
+pub fn legacy_sample() -> Input {
     let date = today().to_string();
     let source = "架空データ".to_string();
     let mut input = Input {
         plan: Plan {
+            strategy: Strategy::Tiered,
             funding: CASH.into(),
             assets: vec![Asset {
                 name: CASH.into(),

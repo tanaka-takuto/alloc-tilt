@@ -73,25 +73,28 @@ impl<const N: usize> Fields<N> {
             .map(|e| e.read(cx).content.to_string())
     }
     pub fn render(&self, labels: [&'static str; N]) -> Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_3()
-            .children(self.inputs.iter().zip(labels).map(|(f, label)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .debug_selector(|| label.to_string())
-                    .w(px(if label.starts_with('段') { 480. } else { 232. }))
-                    .gap_1()
-                    .child(div().text_sm().text_color(rgb(0x426367)).child(label))
-                    .child(f.clone())
-            }))
+        div().flex().flex_wrap().gap_3().children(
+            self.inputs
+                .iter()
+                .zip(labels)
+                .filter(|(_, label)| !label.is_empty())
+                .map(|(f, label)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .debug_selector(|| label.to_string())
+                        .w(px(if label.starts_with('段') { 480. } else { 232. }))
+                        .gap_1()
+                        .child(div().text_sm().text_color(rgb(0x426367)).child(label))
+                        .child(f.clone())
+                }),
+        )
     }
 }
 pub struct Form {
+    pub strategy: Strategy,
     pub scroll: gpui::ScrollHandle,
-    pub account: Fields<5>,
+    pub account: Fields<6>,
     pub assets: Vec<Fields<10>>,
     pub products: Vec<Fields<5>>,
 }
@@ -127,11 +130,13 @@ impl Form {
     pub fn new(i: Option<&Input>, cx: &mut App) -> Self {
         let Some(i) = i else {
             let mut f = Self {
+                strategy: Strategy::Inverse,
                 scroll: Default::default(),
                 account: Fields::new(
                     [
                         "".into(),
                         today().to_string(),
+                        "".into(),
                         "".into(),
                         "".into(),
                         "".into(),
@@ -154,6 +159,11 @@ impl Form {
                 data.source.clone(),
                 percent(cash.base_bp),
                 i.plan.funding.clone(),
+                if cash.cap_bp == FULL {
+                    String::new()
+                } else {
+                    percent(cash.cap_bp)
+                },
             ],
             cx,
         );
@@ -169,7 +179,11 @@ impl Form {
                         a.name.clone(),
                         a.index.clone(),
                         percent(a.base_bp),
-                        percent(a.cap_bp),
+                        if !i.plan.strategy.legacy() && a.cap_bp == FULL {
+                            String::new()
+                        } else {
+                            percent(a.cap_bp)
+                        },
                         m.price.to_string(),
                         m.source.clone(),
                         m.ath.to_string(),
@@ -213,6 +227,7 @@ impl Form {
             .collect();
         Self {
             scroll: Default::default(),
+            strategy: i.plan.strategy,
             account,
             assets,
             products,
@@ -249,7 +264,7 @@ impl Form {
             .collect()
     }
     pub fn read(&self, cx: &App) -> Result<Input> {
-        let [cash, date, source, base, funding] = self.account.read(cx);
+        let [cash, date, source, base, funding, cash_cap] = self.account.read(cx);
         let mut data = Data {
             cash: cash
                 .parse()
@@ -260,12 +275,21 @@ impl Form {
             holdings: vec![],
         };
         let mut plan = Plan {
-            funding,
+            strategy: self.strategy,
+            funding: if self.strategy.legacy() {
+                funding
+            } else {
+                String::new()
+            },
             assets: vec![Asset {
                 name: CASH.into(),
                 index: String::new(),
                 base_bp: bp(&base).context("現金の基本配分")?,
-                cap_bp: FULL,
+                cap_bp: if cash_cap.is_empty() {
+                    FULL
+                } else {
+                    bp(&cash_cap).context("現金の上限")?
+                },
                 steps: vec![],
             }],
             products: vec![],
@@ -302,8 +326,16 @@ impl Form {
                 name,
                 index,
                 base_bp: bp(&base).with_context(|| format!("資産 {number} の基本配分"))?,
-                cap_bp: bp(&cap).with_context(|| format!("資産 {number} の上限"))?,
-                steps: rules(&steps).with_context(|| format!("資産 {number} のルール"))?,
+                cap_bp: if self.strategy.legacy() || !cap.is_empty() {
+                    bp(&cap).with_context(|| format!("資産 {number} の上限"))?
+                } else {
+                    FULL
+                },
+                steps: if self.strategy.legacy() {
+                    rules(&steps).with_context(|| format!("資産 {number} のルール"))?
+                } else {
+                    vec![]
+                },
             });
         }
         for (n, row) in self.products.iter().enumerate() {

@@ -113,6 +113,7 @@ dependencies = [
  "gpui_platform",
  "icu_normalizer",
  "icu_properties",
+ "num-bigint",
  "rustix",
  "serde",
  "serde_json",

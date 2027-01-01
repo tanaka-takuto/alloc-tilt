@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+num-bigint = "0.4"
 rustix = { version = "1", features = ["fs"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }

@@ -1,7 +1,7 @@
 use alloc_tilt::*;
 #[test]
 fn cap_and_threshold() {
-    let mut i = sample();
+    let mut i = legacy_sample();
     let r = i.calculate(today()).unwrap();
     assert_eq!(r.total, 1000000);
     assert_eq!(r.rows[1].trade, 100000);
@@ -19,7 +19,7 @@ fn cap_and_threshold() {
 }
 #[test]
 fn shortage_and_rounding() {
-    let mut i = sample();
+    let mut i = legacy_sample();
     i.data.markets[1].price = 8000;
     i.plan.assets[0].base_bp = 501;
     i.plan.assets[1].base_bp = 6499;
@@ -64,7 +64,7 @@ fn reject_invalid_inputs() {
             i.data.holdings[0].nav = MAX
         },
     ] {
-        let mut i = sample();
+        let mut i = legacy_sample();
         change(&mut i);
         assert!(i.calculate(today()).is_err())
     }
@@ -72,7 +72,7 @@ fn reject_invalid_inputs() {
 
 #[test]
 fn non_cash_funding_and_multiple_products() {
-    let mut i = sample();
+    let mut i = legacy_sample();
     i.plan.funding = "森の債券".into();
     i.plan.assets[2].steps.clear();
     let mut p = i.plan.products[0].clone();
@@ -98,7 +98,7 @@ fn non_cash_funding_and_multiple_products() {
 
 #[test]
 fn quote_age_and_rounding_ties() {
-    let mut i = sample();
+    let mut i = legacy_sample();
     i.data.markets[0].date = (today() - time::Duration::days(7)).to_string();
     i.data.markets[0].price = 10000;
     i.data.cash = 1;
@@ -113,7 +113,7 @@ fn quote_age_and_rounding_ties() {
 }
 #[test]
 fn ath_date_is_first_record() {
-    let mut i = sample();
+    let mut i = legacy_sample();
     let old = i.data.markets[0].ath_date.clone();
     i.data.markets[0].price = 11000;
     i.data.markets[0].ath = 11000;
@@ -146,14 +146,14 @@ fn reject_equivalent_display_names() {
         ("Ａ", "A"),
         ("テスト", "テス\u{200b}ト"),
     ] {
-        let mut i = sample();
+        let mut i = legacy_sample();
         for (n, name) in [a, b].iter().enumerate() {
             i.plan.assets[n + 1].name = name.to_string();
             i.data.markets[n].asset = name.to_string();
             i.plan.products[n].asset = name.to_string();
         }
         assert!(i.calculate(today()).is_err());
-        let mut i = sample();
+        let mut i = legacy_sample();
         for (n, name) in [a, b].iter().enumerate() {
             i.plan.products[n].name = name.to_string();
             i.data.holdings[n].product = name.to_string();
@@ -164,7 +164,7 @@ fn reject_equivalent_display_names() {
 
 #[test]
 fn reject_invisible_source() {
-    let mut i = sample();
+    let mut i = legacy_sample();
     i.data.source = "\u{2060}".into();
     assert!(i.calculate(today()).is_err());
 }
@@ -172,16 +172,16 @@ fn reject_invisible_source() {
 #[test]
 fn invisible_unicode_is_not_a_source() {
     for c in ['\u{200e}', '\u{200f}', '\u{034f}', '\u{00ad}', '\u{fe0f}'] {
-        let mut input = sample();
+        let mut input = legacy_sample();
         input.data.markets[0].source = c.to_string();
         assert!(input.calculate(today()).is_err());
-        let mut input = sample();
+        let mut input = legacy_sample();
         input.data.markets[0].ath_source = c.to_string();
         assert!(input.calculate(today()).is_err());
-        let mut input = sample();
+        let mut input = legacy_sample();
         input.data.holdings[0].source = c.to_string();
         assert!(input.calculate(today()).is_err());
-        let mut input = sample();
+        let mut input = legacy_sample();
         input.data.source = c.to_string();
         assert!(input.calculate(today()).is_err());
     }
@@ -191,14 +191,14 @@ fn visible_source_and_index_identity() {
     for c in [
         '\u{fff9}', '\u{fffa}', '\u{fffb}', '\u{fffc}', '\u{2800}', '\u{0600}',
     ] {
-        let mut i = sample();
+        let mut i = legacy_sample();
         i.plan.assets[1].index.push(c);
         assert!(i.calculate(today()).is_err());
-        let mut i = sample();
+        let mut i = legacy_sample();
         i.data.source = c.to_string();
         assert!(i.calculate(today()).is_err());
     }
-    let mut i = sample();
+    let mut i = legacy_sample();
     i.data.source = "架空\u{fe0f}".into();
     i.data.markets[0].ath_source = "資料\u{e0100}".into();
     i.calculate(today()).unwrap();

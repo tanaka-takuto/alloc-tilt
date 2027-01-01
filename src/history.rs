@@ -142,7 +142,7 @@ impl Store {
                 .with_context(|| format!("履歴 {revision} を読み込めません"))?;
             let s = &entry.snapshot;
             ensure!(
-                s.version == 1
+                s.version == s.input.plan.strategy.version()
                     && s.revision == revision
                     && s.previous == history.last().map_or("", |h| &h.checksum)
                     && digest(s)? == entry.checksum
@@ -165,7 +165,7 @@ impl Store {
         let date = today();
         let report = input.calculate(date)?;
         let snapshot = Snapshot {
-            version: 1,
+            version: input.plan.strategy.version(),
             revision: history.len() + 1,
             previous: history
                 .last()
@@ -314,7 +314,7 @@ mod tests {
         let p = home.path().join("000000000001.json");
         std::fs::rename(&p, home.path().join(".backup")).unwrap();
         let mut other = sample();
-        other.plan.assets[1].steps.clear();
+        other.plan.assets[1].index.push_str("変更");
         store.save(None, other).unwrap();
         assert!(store.save(Some(&original), sample()).is_err());
         assert_eq!(store.load().unwrap().len(), 1);
@@ -408,4 +408,23 @@ mod publication {
         File::create(path.join("backup.json")).unwrap();
         assert!(read.verify(&store).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_and_inverse_replay_in_one_history() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store(
+        home.path().canonicalize().unwrap(),
+        File::open(home.path()).unwrap(),
+    );
+    let first = store.save(None, legacy_sample()).unwrap();
+    assert_eq!(first.snapshot.version, 1);
+    let json = serde_json::to_string(&first).unwrap();
+    for key in ["strategy", "target_pct_1e5", "cap_applied"] {
+        assert!(!json.contains(key))
+    }
+    let second = store.save(Some(&first), sample()).unwrap();
+    assert_eq!(second.snapshot.version, 2);
+    assert_eq!(store.load().unwrap(), [first, second]);
 }
