@@ -198,14 +198,18 @@ impl Fields<7> {
                 .iter()
                 .any(|f| !f.read(cx).content.is_empty())
     }
-    pub fn track_quote(&mut self, cx: &App) {
+    pub fn editing_name(&self, window: &gpui::Window, cx: &App) -> bool {
+        self.inputs[0].read(cx).focus_handle(cx).is_focused(window)
+    }
+    pub fn track_quote(&mut self, editing_name: bool, cx: &App) {
         if self.inputs[2..]
             .iter()
             .all(|f| f.read(cx).content.is_empty())
         {
             self.price_owner.clear();
             self.confirmed_name.clear();
-        } else if self.price_owner.is_empty() {
+        } else if self.price_owner.is_empty() && !editing_name {
+            // A price may be entered first. Wait for the full name before tracking renames.
             self.price_owner = self.text(0, cx);
         }
     }
@@ -547,6 +551,22 @@ fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
         assert!(form.read(cx).is_err());
         form.products[0].clear_quote(cx);
         assert!(form.read(cx).unwrap().data.positions[0].quote.is_none());
+        let row = &mut form.products[0];
+        row.inputs[0].update(cx, |f, _| f.content = "".into());
+        row.inputs[2].update(cx, |f, _| f.content = "9000".into());
+        row.track_quote(false, cx);
+        for name in ["海", "海の株式"] {
+            row.inputs[0].update(cx, |f, _| f.content = name.into());
+            row.track_quote(true, cx);
+            assert!(row.price_owner.is_empty());
+            assert!(!row.renamed_quote(cx));
+        }
+        row.track_quote(false, cx);
+        assert_eq!(row.price_owner, "海の株式");
+        row.inputs[0].update(cx, |f, _| f.content = "別の商品".into());
+        row.track_quote(true, cx);
+        assert!(row.renamed_quote(cx));
+        row.clear_quote(cx);
         form.assets.remove(0);
         let replacement = Form::new(Some(&renamed), cx).assets.remove(0);
         form.assets.push(replacement);
