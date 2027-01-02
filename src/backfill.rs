@@ -77,30 +77,57 @@ fn aggregate(asset: &str) -> bool {
         .to_ascii_lowercase()
         .replace("u.s.", "us")
         .replace("u.s ", "us ");
-    // Never let an annotation change the meaning of its preceding label.
-    // Spaces, hyphens and underscores can also separate words in fund names.
-    let fragments = lower
-        .split(|c: char| !c.is_alphanumeric() && !c.is_whitespace() && !matches!(c, '_' | '-'));
-    for part in fragments
-        .filter(|s| !s.is_empty() && s.len() != lower.len())
-        .chain(std::iter::once(lower.as_str()))
-    {
-        // Disambiguate 計画 before removing spaces: 資産計 画面表示用
-        // contains a total, whereas 資産計画ファンド is a fund name.
-        let compact: String = part
-            .replace("計画面", "計 画面")
-            .replace("総合計画", " ")
-            .replace("資産計画", "資産")
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect();
-        if aggregate_word(&compact, part.len() == lower.len()) {
-            return true;
+    // Keep annotation boundaries so an account or currency label cannot
+    // become part of an index name. Check joined terms too (合・計).
+    let mut name = String::new();
+    let mut ends = Vec::new();
+    for part in lower.split(['(', ')', '[', ']', '【', '】', '「', '」', '《', '》']) {
+        let start = name.len();
+        name.extend(
+            part.replace("計画面", "計 画面")
+                .replace("総合計画", " ")
+                .replace("資産計画", "資産")
+                .chars()
+                .filter(|c| c.is_alphanumeric()),
+        );
+        if name.len() > start {
+            if is_sum_label(&name[start..]) {
+                return true;
+            }
+            ends.push(name.len());
         }
     }
-    lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word == "計")
+    let qualifier = |offset: usize| {
+        let end = ends
+            .iter()
+            .copied()
+            .find(|&end| end > offset)
+            .unwrap_or(name.len());
+        &name[offset..end]
+    };
+    is_sum_label(&name)
+        || lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "計")
+        || name.match_indices("総額").any(|(i, term)| {
+            !name[..i].ends_with("時価") || !market_cap_descriptor(qualifier(i + term.len()))
+        })
+        || name.match_indices("total").any(|(i, term)| {
+            let offset = i + term.len();
+            ends.contains(&offset)
+                || !fund_descriptor(qualifier(offset))
+                || [
+                    "valuation",
+                    "value",
+                    "balance",
+                    "amount",
+                    "assets",
+                    "holdings",
+                    "cash",
+                ]
+                .iter()
+                .any(|word| name[offset..].contains(word))
+        })
 }
 
 // Require a complete index descriptor. A prefix alone cannot distinguish
@@ -153,17 +180,7 @@ fn market_cap_descriptor(text: &str) -> bool {
     )
 }
 
-fn aggregate_word(name: &str, whole_label: bool) -> bool {
-    // A market-cap index may specify its weighting or rank in parentheses.
-    // Inspect that qualifier together with the label, not in isolation.
-    if whole_label
-        && name.match_indices("総額").any(|(i, term)| {
-            let after = &name[i + term.len()..];
-            !name[..i].ends_with("時価") || !market_cap_descriptor(after)
-        })
-    {
-        return true;
-    }
+fn is_sum_label(name: &str) -> bool {
     if [
         "合計",
         "総計",
@@ -189,43 +206,31 @@ fn aggregate_word(name: &str, whole_label: bool) -> bool {
     {
         return true;
     }
-    if name.starts_with('計')
+    name.starts_with('計')
         && !name.starts_with("計量")
         && (!name.starts_with("計画") || name.starts_with("計画面"))
         || ["円計", "jpy計", "usd計", "yen計"]
             .iter()
             .any(|unit| name.contains(unit))
-    {
+}
+
+// Match the complete fund descriptor after Total. In particular, Stocks,
+// Stock Valuation and Stock Market + Cash are not the name Stock Market.
+fn fund_descriptor(mut text: &str) -> bool {
+    for suffix in ["admiralshares", "investorshares", "fund", "etf", "index"] {
+        text = text.strip_suffix(suffix).unwrap_or(text);
+    }
+    if matches!(
+        text,
+        "return" | "returnbond" | "energies" | "stockmarket" | "bondmarket" | "market"
+    ) {
         return true;
     }
-    // Detect a total before or after currency and portfolio qualifiers.
-    // Keep established fund terms together, checking every occurrence
-    // so that even "Total Return – Total" is still an aggregate.
-    name.match_indices("total").any(|(i, term)| {
-        let after = &name[i + term.len()..];
-        if ["value", "balance", "amount", "assets", "holdings"]
-            .iter()
-            .any(|unit| after.contains(unit))
-        {
-            return true;
-        }
-        ![
-            "return",
-            "stockmarket",
-            "bondmarket",
-            "marketindex",
-            "marketetf",
-            "usstock",
-            "usbond",
-            "usmarket",
-            "international",
-            "worldstock",
-            "worldbond",
-            "worldmarket",
-            "energies",
-        ]
-        .iter()
-        .any(|s| after.starts_with(s))
+    ["international", "world", "us"].iter().any(|region| {
+        matches!(
+            text.strip_prefix(region),
+            Some("stock" | "bond" | "stockmarket" | "bondmarket" | "market")
+        )
     })
 }
 fn amount(text: &str) -> Result<Option<u64>> {
