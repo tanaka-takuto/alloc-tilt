@@ -129,13 +129,16 @@ fn aggregate(asset: &str) -> bool {
             let descriptor = qualifier(offset);
             let descriptor_end = offset + descriptor.len();
             let notes = &name[descriptor_end..];
+            let tail = lower
+                .split_once("total")
+                .map_or(&lower[..], |(_, tail)| tail);
             ends.contains(&offset)
                 || !fund_descriptor(descriptor)
                 // A note can follow a fund, but cannot hide another
                 // component of a sum, as in "Stock (JPY) + Bonds".
                 || outside_end > descriptor_end
-                || sum_expression(lower.split_once("total").map_or(&lower[..], |(_, tail)| tail))
-                || lists_components(notes, &lower)
+                || sum_expression(tail)
+                || lists_components(notes, tail)
                 || ends.iter().copied().filter(|&end| end > descriptor_end)
                     .scan(descriptor_end, |start, end| {
                         let note = &name[*start..end];
@@ -160,32 +163,68 @@ fn aggregate(asset: &str) -> bool {
 // Read counts across brackets before granting any per-note exception.
 // 2口座 counts accounts, while 口座2 is a label.
 fn lists_components(notes: &str, label: &str) -> bool {
-    // Keep separators when reading account numbers: 口座1・2 is not 口座12.
-    if notes.contains("口座")
-        && label.split("口座").skip(1).any(|tail| {
-            let mut numbers = tail
-                .split(|c: char| !c.is_ascii_digit())
-                .filter(|s| !s.is_empty());
-            numbers.nth(1).is_some()
+    if ["fund", "口座", "account", "配当", "銘柄"]
+        .iter()
+        .any(|unit| notes.matches(unit).nth(1).is_some())
+    {
+        return true;
+    }
+    if !["口座", "社", "件", "銘柄", "account"]
+        .iter()
+        .any(|unit| notes.contains(unit))
+    {
+        return false;
+    }
+    if [
+        "複数",
+        "全口座",
+        "全銘柄",
+        "全社",
+        "全件",
+        "両",
+        "各",
+        "口座数",
+        "銘柄数",
+        "件数",
+        "社数",
+    ]
+    .iter()
+    .any(|word| notes.contains(word))
+        || notes.contains([
+            '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千',
+        ])
+        || ["口座", "銘柄", "account"].iter().any(|unit| {
+            label.split_once(unit).is_some_and(|(_, tail)| {
+                let mut ids = tail
+                    .split("s&p")
+                    .next()
+                    .unwrap_or_default()
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|s| !s.is_empty());
+                ids.next().is_some_and(|s| s.len() == 1) && ids.next().is_some_and(|s| s.len() == 1)
+            })
         })
     {
         return true;
     }
-    ["fund", "口座", "account", "配当"]
-        .iter()
-        .any(|unit| notes.matches(unit).nth(1).is_some())
-        || ["口座", "社", "件", "銘柄"].iter().any(|unit| {
-            notes.match_indices(unit).any(|(pos, _)| {
-                let prefix = &notes[..pos];
-                prefix.ends_with(|c: char| c.is_ascii_digit())
-                    || prefix.ends_with([
-                        '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千',
-                    ])
-                    || ["複数", "全", "両", "各"]
-                        .iter()
-                        .any(|count| prefix.ends_with(count))
-            })
-        })
+
+    // Retain punctuation and bracket boundaries. Each number must be
+    // explained locally, so 口座1・2 cannot turn into 口座12.
+    let mut rest = label;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let prefix = rest[..start].trim_end();
+        let digits = &rest[start..];
+        rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+        let year = digits.len() - rest.len() == 4 && rest.starts_with('年');
+        if !year
+            && !["s&p", "口座", "口座番号", "銘柄", "account"]
+                .iter()
+                .any(|word| prefix.ends_with(word))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 // A dividend convention on a return index never exempts another
