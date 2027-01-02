@@ -259,3 +259,60 @@ fn simulation_uses_shocked_targets_for_tolerance_and_cash() {
     assert_eq!(f.buy - f.sell, f.required_cash);
     assert_eq!(i, before);
 }
+
+#[test]
+fn a_sub_decimal_remainder_decides_cash_and_simulated_funding() {
+    // Cash is just below a half yen. The first risky asset is just above
+    // a half yen, so the last yen must go to it in either registration order.
+    for simulate_drop in [false, true] {
+        let mut i = flat(304640);
+        i.data.cash = 522113;
+        i.plan.assets[0].base_bp = 5610;
+        i.plan.assets[0].tolerance_bp = None;
+        let products = std::mem::take(&mut i.plan.products);
+        let positions = std::mem::take(&mut i.data.positions);
+        for (n, base, unit) in [(0, 2790, 2380), (1, 1600, 1699)] {
+            i.plan.assets[n + 1].base_bp = base;
+            i.plan.assets[n + 1].sensitivity = Sensitivity::Half;
+            for (k, c) in [1, 7, 21, 35, 35, 21, 7, 1].into_iter().enumerate() {
+                let mut product = products[n].clone();
+                product.name.push_str(&k.to_string());
+                let mut pos = positions[n].clone();
+                pos.product = product.name.clone();
+                pos.value = c * unit;
+                let q = pos.quote.as_mut().unwrap();
+                let d = 16_000_000_000 + k as u64;
+                q.nav = (81 * d)
+                    .checked_add_signed(if k % 2 == 0 { -121 } else { 121 })
+                    .unwrap();
+                let peak = &mut q.peak.as_mut().unwrap().nav;
+                *peak = 121 * d;
+                if n == 1 {
+                    q.nav *= 64;
+                    *peak *= 81;
+                    if simulate_drop {
+                        pos.value = (pos.value * 4).div_ceil(3);
+                        q.nav *= 4;
+                        *peak *= 3;
+                    }
+                }
+                i.plan.products.push(product);
+                i.data.positions.push(pos);
+            }
+        }
+        let shock = Shock {
+            asset: i.plan.assets[2].name.clone(),
+            drop_bp: if simulate_drop { 2500 } else { 0 },
+        };
+        for _ in 0..2 {
+            let s = i.simulate(today(), std::slice::from_ref(&shock)).unwrap();
+            let r = s.simulated.report.unwrap();
+            assert_eq!(r.rebalance, Some(Rebalance::ToTarget));
+            assert_eq!(r.rows[0].target, 522112);
+            assert_eq!(r.rows[0].trade, -1);
+            let f = s.simulated.funding.unwrap();
+            assert_eq!((f.buy, f.sell, f.required_cash), (12723, 12722, 1));
+            i.plan.assets.swap(1, 2);
+        }
+    }
+}
