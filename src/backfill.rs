@@ -51,6 +51,10 @@ pub struct Backfill {
     pub days: Vec<Day>,
     pub errors: Vec<String>,
     pub confirmation: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review: Vec<FieldReview>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub daily_totals: BTreeMap<String, Option<u64>>,
 }
 
 fn date(text: &str) -> Result<String> {
@@ -70,675 +74,145 @@ fn date(text: &str) -> Result<String> {
     ensure!(date < today(), "過去の日付を指定してください");
     Ok(date.to_string())
 }
-fn aggregate(asset: &str) -> bool {
-    // NFKC has already folded full-width text. Keep word boundaries for
-    // annotations and also check the joined spelling (合 計, Total Assets).
-    let lower = asset
-        .to_ascii_lowercase()
-        .replace("u.s.", "us")
-        .replace("u.s ", "us ");
-    // Keep annotation boundaries so an account or currency label cannot
-    // become part of an index name. Check joined terms too (合・計).
-    let mut name = String::new();
-    let mut ends = Vec::new();
-    let mut parts = Vec::new();
-    let mut outside_end = 0;
-    let mut depth = 0usize;
-    let open = ['(', '[', '【', '「', '《'];
-    let close = [')', ']', '】', '」', '》'];
-    for part in lower.split_inclusive(|c| open.contains(&c) || close.contains(&c)) {
-        let start = name.len();
-        name.extend(
-            part.replace("計画面", "計 画面")
-                .replace("総合計画", " ")
-                .replace("資産計画", "資産")
-                .chars()
-                .filter(|c| c.is_alphanumeric()),
-        );
-        if name.len() > start {
-            if is_sum_label(&name[start..]) {
-                return true;
-            }
-            ends.push(name.len());
-            parts.push(part.trim_end_matches(|c| open.contains(&c) || close.contains(&c)));
-            if depth == 0 {
-                outside_end = name.len();
-            }
-        }
-        if part.ends_with(open) {
-            depth += 1;
-        } else if part.ends_with(close) {
-            depth = depth.saturating_sub(1);
-        }
-    }
-    let qualifier = |offset: usize| {
-        let end = ends
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldAction {
+    Include,
+    Exclude,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct FieldChoice {
+    pub id: String,
+    pub action: FieldAction,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FieldValue {
+    pub row: usize,
+    pub date: String,
+    pub yen: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FieldReview {
+    pub id: String,
+    pub column: Option<usize>,
+    pub asset: String,
+    pub product: Option<String>,
+    pub values: Vec<FieldValue>,
+    pub action: Option<FieldAction>,
+}
+
+impl Backfill {
+    pub fn choices(&self) -> Vec<FieldChoice> {
+        self.review
             .iter()
-            .copied()
-            .find(|&end| end > offset)
-            .unwrap_or(name.len());
-        &name[offset..end]
-    };
-    is_sum_label(&name)
-        || lower
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word.starts_with('計') && sum_marker(word))
-        || name.match_indices("総額").any(|(i, term)| {
-            !name[..i].ends_with("時価") || !market_cap_descriptor(qualifier(i + term.len()))
-        })
-        || name.match_indices("total").any(|(i, term)| {
-            let offset = i + term.len();
-            let descriptor = qualifier(offset);
-            let descriptor_end = offset + descriptor.len();
-            let notes = &name[descriptor_end..];
-            let tail = lower
-                .split_once("total")
-                .map_or(&lower[..], |(_, tail)| tail);
-            ends.contains(&offset)
-                || !fund_descriptor(descriptor)
-                // A note can follow a fund, but cannot hide another
-                // component of a sum, as in "Stock (JPY) + Bonds".
-                || outside_end > descriptor_end
-                || sum_expression(tail)
-                || lists_components(notes, &parts[ends.partition_point(|&end| end <= descriptor_end)..])
-                || ends.iter().copied().filter(|&end| end > descriptor_end)
-                    .scan(descriptor_end, |start, end| {
-                        let note = &name[*start..end];
-                        *start = end;
-                        Some(note)
-                    })
-                    .any(|note| aggregate_note(descriptor, note))
-                || [
-                    "valuation",
-                    "value",
-                    "balance",
-                    "amount",
-                    "assets",
-                    "holdings",
-                    "cash",
-                ]
-                .iter()
-                .any(|word| notes.contains(word))
-        })
-}
-
-// Match one complete identifier. The same rule applies to Japanese and
-// English accounts. Never concatenate IDs, counts or years across notes.
-fn lists_components(notes: &str, parts: &[&str]) -> bool {
-    // Account types and institution names can share one trailing 口座.
-    // Count each category separately: a fund can have one broker and one type.
-    for group in [
-        &["nisa", "ideco", "一般", "特定"][..],
-        &["証券", "銀行"],
-        &["源泉徴収"],
-        &["fund"],
-        &["配当"],
-        &["年"],
-    ] {
-        if group
-            .iter()
-            .map(|term| notes.matches(term).count())
-            .sum::<usize>()
-            > 1
-        {
-            return true;
-        }
-    }
-    // Preserve boundaries: SPY and 口座SP1 are not index names, nor
-    // is 円山銀行 a currency. 円換算 describes display units.
-    let currencies = ["jpy", "usd", "eur", "ドル", "ユーロ"]
-        .iter()
-        .map(|unit| notes.matches(unit).count())
-        .sum::<usize>()
-        + parts
-            .iter()
-            .flat_map(|p| p.split(['・', '/', '、', ',', '|', ';']))
-            .filter(|p| !p.contains("銀行") && !p.contains("証券"))
-            .map(|p| p.matches('円').count() - p.matches("円換算").count())
-            .sum::<usize>();
-    let indices = ["s&p", "nasdaq", "topix", "日経", "msci"]
-        .iter()
-        .map(|term| parts.iter().map(|p| p.matches(term).count()).sum::<usize>())
-        .sum::<usize>();
-    if currencies > 1 || indices > 1 {
-        return true;
-    }
-    if notes.contains("源泉徴収")
-        && ((notes.contains("あり") || notes.contains('有'))
-            && (notes.contains("なし") || notes.contains('無')))
-    {
-        return true;
-    }
-    let units = ["口座", "account", "銘柄"];
-    let count: usize = units.iter().map(|u| notes.matches(u).count()).sum();
-    if count == 0 {
-        return ["社", "件"].iter().any(|u| notes.contains(u))
-            && (notes.contains(|c: char| c.is_ascii_digit())
-                || notes.contains([
-                    '全', '両', '各', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百',
-                    '千',
-                ])
-                || notes.contains("複数"));
-    }
-    if count > 1 {
-        return true;
-    }
-    let mut found = false;
-    for raw in parts.iter().flat_map(|part| part.split('・')) {
-        let part = raw.trim();
-        let Some((prefix, id)) = units.iter().find_map(|u| part.split_once(u)) else {
-            if !account_metadata(part) {
-                return true;
-            }
-            continue;
-        };
-        found = true;
-        let owner = prefix.trim();
-        let owner_ok = matches!(
-            owner,
-            "" | "証券"
-                | "銀行"
-                | "特定"
-                | "一般"
-                | "nisa"
-                | "新nisa"
-                | "旧nisa"
-                | "つみたてnisa"
-                | "積立nisa"
-                | "保有"
-                | "ideco"
-        ) || (["証券", "銀行"].iter().any(|s| owner.ends_with(s))
-            && !owner.contains(['全', '各', '両'])
-            && ![
-                "複数",
-                "つの",
-                "社の",
-                "各社",
-                "すべて",
-                "全て",
-                "社分",
-                "か所",
-                "行の",
-                "行分",
-                "社保有",
-                "行保有",
-                "および",
-                "及び",
-                "ならびに",
-                "並びに",
-                "夫婦",
-                "家族分",
-                "親子",
-                "まとめ",
-                "共同",
-            ]
-            .iter()
-            .any(|s| owner.contains(s))
-            && owner.chars().all(char::is_alphabetic)
-            && !institution_count(owner.trim_end_matches("証券").trim_end_matches("銀行")));
-        if !owner_ok || !single_identifier(id.trim()) {
-            return true;
-        }
-    }
-    !found
-}
-
-fn institution_count(name: &str) -> bool {
-    // A kana name (ひとみ銀行) can contain と without listing owners.
-    if name
-        .trim_end_matches('と')
-        .split_once('と')
-        .is_some_and(|_| {
-            name.ends_with('の')
-                || !name.chars().all(|c| ('ぁ'..='ゖ').contains(&c))
-                || name.contains("あわせ")
-        })
-    {
-        return true;
-    }
-    // A numeral can be part of the name (三葉銀行), or a count (三大銀行).
-    name.match_indices([
-        '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千',
-    ])
-    .any(|(at, numeral)| {
-        let rest = &name[at + numeral.len()..];
-        rest.is_empty() || rest.starts_with(['大', '行', '社', 'つ', '個', 'か', '箇', '口'])
-    })
-}
-
-// An ambiguous Total label can name a real fund or list other columns.
-// Resolve those references once per CSV. A coincidental 50% holding alone
-// is not evidence of a subtotal. Do not apply this rule to saved history.
-struct ComponentGroup<'a> {
-    asset: &'a str,
-    members: Vec<&'a str>,
-    exact: bool,
-}
-
-impl ComponentGroup<'_> {
-    fn overlaps(&self, amounts: &HashMap<&str, u64>) -> bool {
-        let Some(&value) = amounts.get(self.asset) else {
-            return false;
-        };
-        let mut min = u64::MAX;
-        let mut second = u64::MAX;
-        let mut sum = 0;
-        for n in self.members.iter().filter_map(|m| amounts.get(m).copied()) {
-            sum += n;
-            second = second.min(n.max(min));
-            min = min.min(n);
-        }
-        if value == 0 || second == u64::MAX || value > sum || value < min + second {
-            return false;
-        }
-        if value == sum || self.exact {
-            return value == sum;
-        }
-        // Only combine balances of columns identified in the heading.
-        // Bound work for arbitrary CSV inputs. When the set grows too large
-        // to rule out a subtotal, require an unambiguous label.
-        let mut sums = HashSet::new();
-        let mut next = Vec::new();
-        for n in self.members.iter().filter_map(|m| amounts.get(m).copied()) {
-            if n > value {
-                continue;
-            }
-            if sums.contains(&(value - n)) {
-                return true;
-            }
-            next.clear();
-            next.extend(sums.iter().map(|&s| s + n).filter(|&s| s <= value));
-            sums.extend(next.iter().copied());
-            sums.insert(n);
-            if sums.len() > 1024 {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
-    let keys: Vec<_> = assets
-        .iter()
-        .map(|s| name_key(s).to_ascii_lowercase())
-        .collect();
-    if !keys.iter().any(|key| key.contains("total")) {
-        return vec![];
-    }
-    let mut groups = vec![];
-    let mut aliases = BTreeMap::new();
-    for (j, key) in keys.iter().enumerate() {
-        for part in key.split(['(', ')', '[', ']', '【', '】', '「', '」', '《', '》', '・'])
-        {
-            if let Some(stem) = part
-                .split_once("銀行")
-                .or_else(|| part.split_once("証券"))
-                .map(|(stem, _)| stem.trim())
-                && !stem.is_empty()
-            {
-                aliases.entry(stem).or_insert_with(Vec::new).push(j);
-            }
-        }
-        let base = key
-            .split(['(', '[', '【', '「', '《'])
-            .next()
-            .unwrap_or_default()
-            .trim();
-        let bare = base
-            .rsplit_once(['・', '/', ' '])
-            .filter(|(_, ty)| account_metadata(ty.trim()) || ty.trim().ends_with("口座"))
-            .map_or(base, |(name, _)| name.trim());
-        let owner = bare
-            .rsplit_once("口座")
-            .filter(|(_, id)| single_identifier(id.trim()))
-            .map_or(bare, |(owner, _)| owner.trim());
-        let stem = owner.trim_end_matches("銀行").trim_end_matches("証券");
-        for alias in [key.as_str(), base, bare, owner, stem] {
-            if !alias.is_empty() {
-                aliases.entry(alias).or_insert_with(Vec::new).push(j);
-            }
-        }
-    }
-    // Keep every account for an abbreviation, regardless of column order.
-    let mut aliases = aliases.into_iter().collect::<Vec<_>>();
-    for (_, accounts) in &mut aliases {
-        accounts.dedup();
-    }
-    aliases.sort_by_key(|(s, _)| std::cmp::Reverse(s.len()));
-
-    for (i, key) in keys.iter().enumerate() {
-        let Some((_, tail)) = key.split_once("total") else {
-            continue;
-        };
-        let Some((descriptor, note)) = tail.split_once(['(', '[', '【', '「', '《']) else {
-            continue;
-        };
-        let asset = assets[i].as_str();
-        // A generic heading can refer to all accounts without giving the
-        // individual column names. Do not infer this for a named ETF.
-        let normalized: String = descriptor.chars().filter(|c| c.is_alphanumeric()).collect();
-        if assets.len() >= 3
-            && (normalized.ends_with("stock") || normalized.ends_with("bond"))
-            && note.split_once('と').is_some_and(|(a, b)| {
-                a.chars().count() >= 2
-                    && ["証券口座", "銀行口座"].iter().any(|suffix| {
-                        b.split_once(suffix)
-                            .is_some_and(|(name, _)| name.chars().count() >= 2)
-                    })
+            .filter_map(|field| {
+                Some(FieldChoice {
+                    id: field.id.clone(),
+                    action: field.action?,
+                })
             })
-        {
-            groups.push(ComponentGroup {
-                asset,
-                exact: true,
-                members: assets
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, _)| *j != i)
-                    .map(|(_, s)| s.as_str())
-                    .collect(),
-            });
-        }
-        let mut all = vec![];
-        let mut labels = 0;
-        // Match complete account labels before treating parentheses as separators.
-        let mut rest = note;
-        while !rest.is_empty() {
-            if let Some((alias, accounts)) = aliases.iter().find(|(s, owners)| {
-                owners.iter().any(|&owner| owner != i)
-                    && rest.strip_prefix(s).is_some_and(|after| {
-                        !after.starts_with(char::is_alphanumeric)
-                            || after.starts_with(['と', 'を', 'や'])
-                            || [
-                                "及び",
-                                "および",
-                                "ならびに",
-                                "並びに",
-                                "銀行口座",
-                                "証券口座",
-                                "口座",
-                                "銀行",
-                                "証券",
-                            ]
-                            .iter()
-                            .any(|suffix| after.starts_with(suffix))
-                    })
-            }) {
-                labels += 1;
-                for &j in accounts {
-                    if i != j && !all.contains(&assets[j].as_str()) {
-                        all.push(assets[j].as_str());
-                    }
-                }
-                rest = &rest[alias.len()..];
-            }
-            if let Some(join) = ["及び", "および", "ならびに", "並びに"]
-                .into_iter()
-                .find(|join| rest.starts_with(join))
-            {
-                rest = &rest[join.len()..];
-                continue;
-            }
-            let Some((_, next)) =
-                rest.split_once(|c: char| !c.is_alphanumeric() || matches!(c, 'と' | 'や'))
-            else {
-                break;
-            };
-            rest = next;
-        }
-        if labels >= 2 && all.len() >= 2 {
-            groups.push(ComponentGroup {
-                asset,
-                members: all,
-                exact: false,
-            });
-        }
+            .collect()
     }
-    groups
 }
 
-fn single_identifier(id: &str) -> bool {
-    if id.is_empty() {
-        return true;
-    }
-    let id = id
-        .strip_prefix("番号")
-        .or_else(|| id.strip_prefix("no."))
-        .unwrap_or(id)
-        .trim()
-        .trim_start_matches([':', '#'])
-        .trim();
-    let letters = id.trim_end_matches(|c: char| c.is_ascii_digit());
-    !id.is_empty()
-        && letters.bytes().all(|c| c.is_ascii_alphabetic())
-        && !matches!(letters, "x" | "count" | "total" | "all")
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Detail,
+    Ambiguous,
+    Aggregate,
 }
 
-fn account_metadata(note: &str) -> bool {
-    if let Some(year) = note.strip_suffix('年') {
-        return year.len() == 4 && year.bytes().all(|c| c.is_ascii_digit());
-    }
-    matches!(
-        note,
-        "nisa"
-            | "ideco"
-            | "jpy"
-            | "usd"
-            | "円"
-            | "円換算"
-            | "特定"
-            | "一般"
-            | "配当込み"
-            | "配当金込み"
-            | "配当金含む"
-            | "配当金を含む"
-            | "配当を含む"
-            | "源泉徴収あり"
-            | "源泉徴収なし"
-            | "源泉徴収有"
-            | "源泉徴収無"
-            | "配当含む"
-    ) || note.strip_prefix("s&p").is_some_and(|index| {
-        let index = index
-            .trim()
-            .trim_end_matches("連動")
-            .trim_end_matches("指数");
-        !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit())
-    })
-}
-
-// A dividend convention on a return index never exempts another
-// component of the same sum.
-fn aggregate_note(descriptor: &str, note: &str) -> bool {
-    if descriptor == "return"
-        && matches!(
-            note,
-            "配当含む"
-                | "配当込み"
-                | "配当金込み"
-                | "配当を含む"
-                | "配当金含む"
-                | "配当金を含む"
-                | "bondfund"
-                | "stockfund"
-                | "reitfund"
-                | "equitiesfund"
-        )
-    {
-        return false;
-    }
-    [
-        "accounts",
-        "全口座",
-        "現金",
-        "預金",
-        "株式",
-        "債券",
-        "投信",
-        "含む",
-        "含め",
-        "込み",
-        "stock",
-        "bond",
-        "equities",
-        "reit",
+// Never infer a fund or an account from the spelling of a possible total.
+// Only unambiguous summary headings are blocked outright. Everything else
+// containing an aggregate marker needs a decision for that column or row.
+fn kind(label: &str) -> Kind {
+    let key: String = label
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let base = ["jpy", "usd", "yen", "円"]
+        .iter()
+        .find_map(|unit| key.strip_suffix(unit))
+        .unwrap_or(&key);
+    if matches!(
+        base,
+        "合計"
+            | "総合計"
+            | "総額"
+            | "総資産"
+            | "総資産額"
+            | "資産合計"
+            | "評価額合計"
+            | "小計"
+            | "総計"
+            | "計"
+            | "総評価額"
+            | "資産総額"
+            | "総残高"
+            | "資産計"
+            | "件数"
+            | "社数"
+            | "口座数"
+            | "銘柄数"
+            | "total"
+            | "subtotal"
+            | "grandtotal"
+            | "totalassets"
+            | "totalvalue"
+            | "portfoliototal"
+            | "assetstotal"
+    ) || [
+        "合計",
+        "小計",
+        "総計",
+        "合算",
+        "集計",
+        "総評価額",
+        "総資産",
+        "総残高",
+        "保有資産時価総額",
+        "grandtotal",
+        "subtotal",
     ]
     .iter()
-    .any(|word| note.contains(word))
-}
-
-fn sum_expression(text: &str) -> bool {
-    // Keep the whole token around '&'. Only S&P (including S&P500)
-    // names an index; ETFs&Preferred lists two components.
-    text.contains('+')
-        || text
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '&')
-            .any(|word| {
-                if word.contains('&') {
-                    return word.trim_end_matches(|c: char| c.is_ascii_digit()) != "s&p";
-                }
-                matches!(
-                    word,
-                    "and" | "plus" | "including" | "incl" | "combined" | "with"
-                )
-            })
-}
-
-// Require a complete index descriptor. A prefix alone cannot distinguish
-// 比 from 比較用, or 別 from 別口座含む.
-fn market_cap_descriptor(text: &str) -> bool {
-    let mut text = text;
-    for suffix in [
-        "ファンド",
-        "投信",
-        "etf",
-        "インデックス",
-        "連動型",
-        "連動",
-        "指数",
-        "型",
-        "方式",
-    ] {
-        text = text
-            .strip_suffix(suffix)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(text);
-    }
-    if let Some(rank) = text
-        .strip_prefix("上位")
-        .or_else(|| text.strip_prefix("下位"))
+    .any(|word| key.contains(word))
+        && !key.contains("計画")
     {
-        return matches!(
-            rank.trim_start_matches(|c: char| c.is_ascii_digit()),
-            "" | "社" | "銘柄" | "社株"
-        );
+        return Kind::Aggregate;
     }
-    matches!(
-        text,
-        "加重"
-            | "加重平均"
-            | "別"
-            | "順"
-            | "比"
-            | "比率"
-            | "比例"
-            | "連動"
-            | "ウェイト"
-            | "ウエイト"
-            | "ランキング"
-            | "指数"
-            | "重み"
-            | "重み付け"
-            | "規模"
-            | "方式"
-    )
-}
-
-fn is_sum_label(name: &str) -> bool {
     if [
-        "件数",
-        "社数",
-        "口座数",
-        "銘柄数",
-        "合計",
+        "total",
+        "portfoliovalue",
         "合算",
-        "全保有分",
-        "全保有額",
-        "全口座分",
-        "全銘柄分",
-        "総計",
-        "小計",
+        "計",
+        "総額",
         "総資産",
         "総評価額",
         "総時価",
         "総残高",
         "総保有額",
         "総金額",
-        "集計",
-        "資産計",
-        "資産額計",
-        "評価額計",
-        "残高計",
-        "金額計",
-        "grandtotal",
-        "subtotal",
-        "portfoliovalue",
+        "件数",
+        "社数",
+        "口座数",
+        "銘柄数",
+        "全保有分",
+        "全保有額",
+        "全口座分",
+        "全銘柄分",
     ]
     .iter()
-    .any(|term| name.contains(term))
+    .any(|term| key.contains(term))
     {
-        return true;
+        Kind::Ambiguous
+    } else {
+        Kind::Detail
     }
-    sum_marker(name)
-}
-
-fn sum_marker(name: &str) -> bool {
-    name.match_indices('計').any(|(i, marker)| {
-        let before = &name[..i];
-        let after = &name[i + marker.len()..];
-        // 計 can end any account or category name. Exclude compounds
-        // where it belongs to the asset itself, even before a year or unit.
-        let count = after.trim_start_matches(|c: char| c.is_ascii_digit());
-        if count.len() < after.len()
-            && ["銘柄", "件", "社", "口座"]
-                .iter()
-                .any(|unit| count.starts_with(unit))
-        {
-            return true;
-        }
-        let compound = before.ends_with('時')
-            || (before.ends_with('設') && !before.ends_with("建設") && !before.ends_with("施設"))
-            || before.ends_with('家') && after.starts_with(['用', '簿']);
-        !compound
-            && !after.starts_with('量')
-            && (!after.starts_with('画') || after.starts_with("画面"))
-    })
-}
-
-// Match the complete fund descriptor after Total. In particular, Stocks,
-// Stock Valuation and Stock Market + Cash are not the name Stock Market.
-fn fund_descriptor(mut text: &str) -> bool {
-    if let Some((fund, class)) = text.rsplit_once("class")
-        && (1..=3).contains(&class.len())
-        && class.bytes().all(|b| b.is_ascii_alphanumeric())
-    {
-        text = fund;
-    }
-    for suffix in ["admiralshares", "investorshares", "fund", "etf", "index"] {
-        text = text.strip_suffix(suffix).unwrap_or(text);
-    }
-    if matches!(
-        text,
-        "return" | "returnbond" | "energies" | "stockmarket" | "bondmarket" | "market"
-    ) {
-        return true;
-    }
-    ["international", "world", "us"].iter().any(|region| {
-        matches!(
-            text.strip_prefix(region),
-            Some("stock" | "bond" | "stockmarket" | "bondmarket" | "market")
-        )
-    })
 }
 fn amount(text: &str) -> Result<Option<u64>> {
     if text.is_empty() {
@@ -804,6 +278,15 @@ fn fields(mut line: &str) -> Result<Vec<String>> {
 }
 
 pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Backfill> {
+    preview_csv_with_choices(csv, history, batches, &[])
+}
+
+pub fn preview_csv_with_choices(
+    csv: &str,
+    history: &[Entry],
+    batches: &[Batch],
+    choices: &[FieldChoice],
+) -> Result<Backfill> {
     ensure!(
         csv.len() <= 4 * 1024 * 1024,
         "CSVは4 MiB以内に分けてください"
@@ -862,7 +345,22 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         days: vec![],
         errors: vec![],
         confirmation: None,
+        review: vec![],
+        daily_totals: BTreeMap::new(),
     };
+    let mut decisions = HashMap::new();
+    for choice in choices {
+        ensure!(
+            decisions
+                .insert(choice.id.as_str(), choice.action)
+                .is_none(),
+            "同じ欄を複数回指定しています"
+        );
+    }
+    let mut input_id = None;
+    let mut columns_to_review: HashMap<usize, usize> = HashMap::new();
+    let mut excluded = HashSet::new();
+    let mut included = HashSet::new();
     let mut days: BTreeMap<String, Vec<Valuation>> = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut names = HashMap::new();
@@ -907,12 +405,11 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                     seen.insert((day.clone(), key.clone())),
                     "{day} の {asset} が重複しています"
                 );
-                if !names.contains_key(&key) {
-                    ensure!(!aggregate(&key), "合計欄を除いてください（{asset}）");
-                    assets.push(asset.clone());
-                }
+                let (known, asset_kind) = names
+                    .entry(key.clone())
+                    .or_insert_with(|| (asset.clone(), kind(&key)));
                 ensure!(
-                    names.entry(key).or_insert_with(|| asset.clone()) == asset,
+                    known == asset,
                     "同じ資産の表記を統一してください（{asset}）"
                 );
                 let product = if long {
@@ -925,13 +422,72 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 }
                 let yen = amount(&cells[if long { 2 } else { j }])
                     .with_context(|| format!("{asset} の金額を確認してください"))?;
+                let product_kind = product
+                    .as_deref()
+                    .map(|p| kind(&name_key(p)))
+                    .unwrap_or(Kind::Detail);
+                let kinds = [*asset_kind, product_kind];
+                ensure!(
+                    !kinds.contains(&Kind::Aggregate),
+                    "合計欄を除いてください（{asset}）"
+                );
+                if kinds.contains(&Kind::Ambiguous) {
+                    let row = i + 2;
+                    let column = (!long).then_some(j + 1);
+                    let index = if !long && let Some(&index) = columns_to_review.get(&j) {
+                        index
+                    } else {
+                        if input_id.is_none() {
+                            input_id = Some(fingerprint(&csv)?);
+                        }
+                        let position =
+                            column.map_or_else(|| format!("row-{row}"), |c| format!("column-{c}"));
+                        let id = format!("{position}-{}", input_id.as_deref().unwrap());
+                        let action = decisions.remove(id.as_str());
+                        let index = result.review.len();
+                        result.review.push(FieldReview {
+                            id,
+                            column,
+                            asset: asset.clone(),
+                            product: product.clone(),
+                            values: vec![],
+                            action,
+                        });
+                        if !long {
+                            result.columns[j].push_str(match action {
+                                Some(FieldAction::Exclude) => "（集計として除外）",
+                                Some(FieldAction::Include) => "（明細として取り込み）",
+                                None => "（未選択）",
+                            });
+                            columns_to_review.insert(j, index);
+                        }
+                        index
+                    };
+                    let field = &mut result.review[index];
+                    field.values.push(FieldValue {
+                        row,
+                        date: day.clone(),
+                        yen,
+                    });
+                    if field.action != Some(FieldAction::Include) {
+                        if long {
+                            excluded.insert((day.clone(), asset.clone()));
+                        }
+                        continue;
+                    }
+                }
+                if included.insert(asset.clone()) {
+                    assets.push(asset.clone());
+                }
                 values.push(Valuation {
                     asset: asset.clone(),
                     product,
                     yen,
                 });
             }
-            days.entry(day).or_default().extend(values);
+            if !values.is_empty() {
+                days.entry(day).or_default().extend(values);
+            }
             Ok(())
         })();
         if let Err(e) = row {
@@ -945,7 +501,19 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         assets.len() <= 256 && assets.len() * days.len() <= 100_000,
         "資産は256件、日数×資産数は10万件以内に分けてください"
     );
-    let groups = named_components(&assets);
+    ensure!(
+        decisions.is_empty(),
+        "選択とCSVが一致しません。元のCSVを再確認してください"
+    );
+    let pending = result
+        .review
+        .iter()
+        .filter(|field| field.action.is_none())
+        .count();
+    if pending > 0 {
+        result.errors.push(format!("{pending}件が未選択です。各欄を集計として除外するか明細として取り込むか選択してください"));
+        return Ok(result);
+    }
     for (date, mut values) in days {
         if invalid_dates.contains(&date) {
             continue;
@@ -956,7 +524,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 .map(|v| v.asset.clone())
                 .collect::<HashSet<_>>();
             for asset in &assets {
-                if !present.contains(asset) {
+                if !present.contains(asset) && !excluded.contains(&(date.clone(), asset.clone())) {
                     values.push(Valuation {
                         asset: asset.clone(),
                         product: None,
@@ -970,19 +538,8 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
             result.errors.push(format!("{}　{e}", day.date));
             continue;
         }
-        if !groups.is_empty() {
-            let amounts: HashMap<_, _> = day
-                .values
-                .iter()
-                .filter_map(|v| Some((v.asset.as_str(), v.yen?)))
-                .collect();
-            if let Some(group) = groups.iter().find(|group| group.overlaps(&amounts)) {
-                result.errors.push(format!(
-                    "{}　{} は小計の可能性があります。合計欄を除くか、単独の商品なら名前を区別してください",
-                    day.date, group.asset
-                ));
-                continue;
-            }
+        if !result.review.is_empty() {
+            result.daily_totals.insert(day.date.clone(), day.total());
         }
         result.days.push(day);
     }

@@ -5,6 +5,23 @@ use std::{
     process::{Command, Stdio},
 };
 
+fn explicitly_include(csv: &str) -> Backfill {
+    let pending = preview_csv(csv, &[], &[]).unwrap();
+    assert!(pending.confirmation.is_none());
+    if !pending.review.is_empty() {
+        assert!(pending.days.is_empty() && !pending.errors.is_empty());
+    }
+    let choices = pending
+        .review
+        .iter()
+        .map(|f| FieldChoice {
+            id: f.id.clone(),
+            action: FieldAction::Include,
+        })
+        .collect::<Vec<_>>();
+    preview_csv_with_choices(csv, &[], &[], &choices).unwrap()
+}
+
 #[test]
 fn spreadsheet() {
     let p = preview_csv(
@@ -94,12 +111,7 @@ fn invalid_rows_and_reserved_headers() {
         let p = preview_csv(&csv, &[], &[]).unwrap();
         assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
     }
-    let p = preview_csv(
-        "日付,円,Total Return,純金（円）,住宅積立計画\n2024/1/1,1,2,3,4",
-        &[],
-        &[],
-    )
-    .unwrap();
+    let p = explicitly_include("日付,円,Total Return,純金（円）,住宅積立計画\n2024/1/1,1,2,3,4");
     assert!(p.errors.is_empty());
     assert_eq!(p.days[0].total(), Some(10));
     let p = preview_csv(
@@ -380,8 +392,16 @@ fn fund_annotations_cannot_list_multiple_assets() {
 }
 
 #[test]
-fn totals_match_named_components_on_the_same_day() {
+fn possible_subtotals_stay_pending_regardless_of_component_names() {
     for (first, second, note) in [
+        (
+            "SPY（あおば銀行）",
+            "SPLG（NISA みどり銀行）",
+            "あおばとみどり銀行口座",
+        ),
+        ("SPY", "SPLG", "SPYとSPLGの保有分"),
+        ("SPY（本人）", "SPY（配偶者）", "SPY（本人・配偶者）"),
+        ("SPY（本人）", "SPY（配偶者）", "SPY・保有分すべて"),
         ("さくら", "あおば", "さくらとあおば銀行口座"),
         ("さくら", "あおば", "さくらとあおばをあわせた銀行口座"),
         ("あおば銀行口座", "みどり銀行口座", "あおばとみどり銀行口座"),
@@ -400,6 +420,8 @@ fn totals_match_named_components_on_the_same_day() {
         ] {
             let p = preview_csv(&csv, &[], &[]).unwrap();
             assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
+            assert_eq!(p.review.len(), 1);
+            assert!(p.review[0].action.is_none());
         }
     }
     for (first, second, extra) in [
@@ -430,7 +452,7 @@ fn totals_match_named_components_on_the_same_day() {
         "日付,SPY（口座1）,SPY（口座2）,Total Return (S&P 500) (SPY)\n2024/1/1,100,200,300",
         "日付,SPY（口座1）,SPY（口座2）,Total Return (S&P 500) (SPY)\n2024/1/1,100,490,10",
     ] {
-        let p = preview_csv(csv, &[], &[]).unwrap();
+        let p = explicitly_include(csv);
         assert!(p.errors.is_empty(), "{csv}");
         assert_eq!(p.days[0].total(), Some(600));
     }
@@ -438,6 +460,23 @@ fn totals_match_named_components_on_the_same_day() {
 
 #[test]
 fn subtotals_include_all_accounts_regardless_of_order() {
+    for csv in [
+        "日付,SPY（A社）,SPY（A社）（NISA）,SPLG,Total U.S. Stock（SPY（A社）・SPLG）\n2020/2/1,100,200,50,350",
+        "日付,SPY,SPLG,QQQ,JPY,Total U.S. Stock（SPY・SPLG・QQQの評価額）（JPY）\n2021/1/1,100,200,50,1000,350",
+    ] {
+        let plan = preview_csv(csv, &[], &[]).unwrap();
+        assert!(plan.days.is_empty());
+        assert_eq!(plan.review.len(), 1);
+        let choices = [FieldChoice {
+            id: plan.review[0].id.clone(),
+            action: FieldAction::Exclude,
+        }];
+        let resolved = preview_csv_with_choices(csv, &[], &[], &choices).unwrap();
+        assert_eq!(
+            resolved.days[0].total(),
+            Some(if csv.contains("QQQ") { 1350 } else { 350 })
+        );
+    }
     for (a, b) in [
         ("SPY（本人）", "SPY（配偶者）"),
         ("SPY（A社）", "SPY（B社）"),
@@ -477,7 +516,7 @@ fn subtotals_include_all_accounts_regardless_of_order() {
 #[test]
 fn currency_note_does_not_hide_a_subtotal() {
     let normal = "日付,NISA（国内株）,NISA（米国株）,JPY,Total Stock Market ETF（NISA）（JPY）\n2021/1/1,100,200,50,170";
-    let p = preview_csv(normal, &[], &[]).unwrap();
+    let p = explicitly_include(normal);
     assert!(p.errors.is_empty());
     assert_eq!(p.days[0].total(), Some(520));
     for sep in [" ", "・", "-", "/", "_", "　", "：", "（", ""] {
@@ -643,17 +682,15 @@ fn market_cap_weighting_is_not_an_aggregate() {
             format!("日付,{name},現金\n2024/1/1,100,200"),
             format!("日付,資産名,評価額\n2024/1/1,{name},100\n2024/1/1,現金,200"),
         ] {
-            let p = preview_csv(&csv, &[], &[]).unwrap();
+            let p = explicitly_include(&csv);
             assert!(p.errors.is_empty(), "{name}");
             assert_eq!(p.days[0].total(), Some(300));
         }
     }
 }
 
-#[test]
-fn atomic_import() {
-    let home = tempfile::tempdir().unwrap();
-    let run = |args: &[&str], input: &str, ok: bool| {
+fn cli(home: &tempfile::TempDir) -> impl Fn(&[&str], &str, bool) -> Value {
+    move |args: &[&str], input: &str, ok: bool| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
             .env("HOME", home.path())
             .args(args)
@@ -671,7 +708,111 @@ fn atomic_import() {
         let o = child.wait_with_output().unwrap();
         assert_eq!(o.status.success(), ok, "{o:?}");
         serde_json::from_slice::<Value>(if ok { &o.stdout } else { &o.stderr }).unwrap()
-    };
+    }
+}
+
+#[test]
+fn ambiguous_fields_require_individual_choices_before_confirmation() {
+    use serde_json::json;
+    for (csv, wide) in [
+        (
+            "日付,株,Total Return,Total U.S. Stock（SPYとSPLGの保有分）\n2020/1/1,100,200,300\n2020/1/2,20,30,50",
+            true,
+        ),
+        (
+            "日付,資産名,評価額,商品名\n2020/1/1,株,100,\n2020/1/1,米国株,200,Total Return\n2020/1/1,米国ETF,300,Total U.S. Stock（SPY・SPLG・QQQの評価額）（JPY）\n2020/1/2,株,50,",
+            false,
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let run = cli(&home);
+        let path = home.path().join("choices.json");
+        let file = path.to_str().unwrap();
+        let preview = ["backfill", "--choices", file];
+        let p = run(&["backfill"], csv, true);
+        let fields = p["review"].as_array().unwrap();
+        assert_eq!(fields.len(), 2);
+        assert!(fields.iter().all(|f| f["action"].is_null()));
+        assert!(p["confirmation"].is_null() && p["days"] == json!([]));
+        assert_eq!(fields[0]["values"][0]["yen"], 200);
+        assert_eq!(fields[1]["values"][0]["yen"], 300);
+        if wide {
+            assert_eq!(fields[0]["column"], 3);
+            assert_eq!(fields[1]["values"][1]["yen"], 50);
+        } else {
+            assert_eq!(fields[0]["product"], "Total Return");
+            assert_eq!(fields[1]["values"][0]["row"], 4);
+        }
+        let write = |choices: Value| std::fs::write(&path, choices.to_string()).unwrap();
+        let include = json!({"id":fields[0]["id"],"action":"include"});
+        let exclude = json!({"id":fields[1]["id"],"action":"exclude"});
+        for invalid in [
+            json!([include, include]),
+            json!([{"id":"*","action":"include"}]),
+            json!([{"id":fields[0]["id"],"action":"all"}]),
+        ] {
+            write(invalid);
+            run(&preview, csv, false);
+        }
+        write(json!([include]));
+        assert!(run(&preview, csv, true)["confirmation"].is_null());
+        write(json!([include, exclude]));
+        let resolved = run(&preview, csv, true);
+        let token = resolved["confirmation"].as_str().unwrap();
+        assert_eq!(resolved["daily_totals"]["2020-01-01"], 300);
+        assert_eq!(
+            resolved["daily_totals"]["2020-01-02"],
+            if wide { json!(50) } else { Value::Null }
+        );
+        let commit = ["backfill", token, "--choices", file];
+        run(&commit, &csv.replace("100", "101"), false);
+        run(&["backfill", token], csv, false);
+        write(json!([{"id":fields[0]["id"],"action":"exclude"},exclude]));
+        run(&commit, csv, false);
+        assert_eq!(run(&["history"], "", true), json!([]));
+        write(json!([exclude, include]));
+        run(&commit, csv, true);
+        let history = run(&["history"], "", true);
+        assert_eq!(history[0]["total"], 300);
+        assert_eq!(history[0]["values"].as_array().unwrap().len(), 2);
+        run(&commit, csv, false);
+    }
+}
+
+#[test]
+fn repeated_long_labels_require_a_choice_per_row() {
+    let csv = "日付,資産名,評価額\n2020/1/1,現金,100\n2020/1/1,Total Return,100\n2020/1/2,現金,50\n2020/1/2,Total Return,200";
+    let plan = preview_csv(csv, &[], &[]).unwrap();
+    assert_eq!(plan.review.len(), 2);
+    let choices = [
+        FieldChoice {
+            id: plan.review[0].id.clone(),
+            action: FieldAction::Exclude,
+        },
+        FieldChoice {
+            id: plan.review[1].id.clone(),
+            action: FieldAction::Include,
+        },
+    ];
+    let plan = preview_csv_with_choices(csv, &[], &[], &choices).unwrap();
+    assert_eq!(plan.days[0].total(), Some(100));
+    assert_eq!(plan.days[1].total(), Some(250));
+    for label in [
+        "合計",
+        "総評価額",
+        "Total Assets",
+        "小計",
+        "資産合計 円換算",
+    ] {
+        let blocked = preview_csv(&csv.replace("Total Return", label), &[], &[]).unwrap();
+        assert!(blocked.review.is_empty() && !blocked.errors.is_empty());
+    }
+}
+
+#[test]
+fn atomic_import() {
+    let home = tempfile::tempdir().unwrap();
+    let run = cli(&home);
     let csv = "日付,資産名,評価額,商品名\n2020/1/1,株,0,\"A,B\"\n2020/1/1,円,10,\n2010/1/1,円,0,";
     let p = run(&["backfill"], csv, true);
     let token = p["confirmation"].as_str().unwrap();

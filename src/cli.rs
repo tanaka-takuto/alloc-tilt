@@ -85,21 +85,50 @@ pub fn run(args: &[String]) -> Result<Value> {
         }
         ["--help"] => {
             return Ok(
-                json!({"commands":["calculate < input","contribute < request","simulate < scenario","show","template","validate < update","import < update","history","replay N","backfill < csv","backfill CONFIRMATION < csv"],"contribute":contribution_help()}),
+                json!({"commands":["calculate < input","contribute < request","simulate < scenario","show","template","validate < update","import < update","history","replay N","backfill < csv","backfill CONFIRMATION < csv","backfill [CONFIRMATION] --choices choices.json < csv"],"backfill_choices":"review の各 id に対し、集計なら exclude、明細なら include を action に指定した JSON 配列を渡してください。daily_totals を確認し、同じ選択と CSV で確定します。","contribute":contribution_help()}),
             );
         }
-        ["backfill"] | ["backfill", _] => {
+        ["backfill", rest @ ..] => {
             use std::io::Read;
+            let (token, path) = match rest {
+                [] => (None, None),
+                [token] if *token != "--choices" => (Some(*token), None),
+                ["--choices", path] => (None, Some(*path)),
+                [token, "--choices", path] => (Some(*token), Some(*path)),
+                _ => bail!("backfill [確認値] [--choices 選択.json] < CSV"),
+            };
+            let choices: Vec<FieldChoice> = if let Some(path) = path {
+                use std::os::unix::fs::OpenOptionsExt;
+                let file = std::fs::File::options()
+                    .read(true)
+                    .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+                    .open(path)
+                    .context("選択ファイルを開けません")?;
+                ensure!(
+                    file.metadata()?.is_file(),
+                    "選択には JSON ファイルを指定してください"
+                );
+                let mut bytes = vec![];
+                file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+                ensure!(
+                    bytes.len() <= 16 * 1024 * 1024,
+                    "選択ファイルが大きすぎます"
+                );
+                serde_json::from_slice(&bytes)
+                    .context("選択は id と action（include または exclude）の配列です")?
+            } else {
+                vec![]
+            };
             let mut csv = String::new();
             std::io::stdin()
                 .take(4 * 1024 * 1024 + 1)
                 .read_to_string(&mut csv)
                 .context("UTF-8 の CSV を指定してください")?;
             let store = Store::open()?;
-            return if let Some(token) = args.get(1) {
-                Ok(json!({"added":store.backfill(&csv,token)?}))
+            return if let Some(token) = token {
+                Ok(json!({"added":store.backfill_with_choices(&csv,token,&choices)?}))
             } else {
-                Ok(json!(store.preview_backfill(&csv)?))
+                Ok(json!(store.preview_with_choices(&csv, &choices)?))
             };
         }
         ["show" | "template" | "history" | "validate" | "import"] | ["replay", _] => {}

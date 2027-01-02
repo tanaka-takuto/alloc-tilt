@@ -245,8 +245,14 @@ impl Store {
         }
         Ok((entries, batches, read))
     }
-    fn preview(&self, csv: &str, entries: &[Entry], batches: &[Batch]) -> Result<Backfill> {
-        let mut plan = preview_csv(csv, entries, batches)?;
+    fn preview(
+        &self,
+        csv: &str,
+        entries: &[Entry],
+        batches: &[Batch],
+        choices: &[FieldChoice],
+    ) -> Result<Backfill> {
+        let mut plan = preview_csv_with_choices(csv, entries, batches, choices)?;
         if plan.errors.is_empty() {
             let binding = (
                 self.path(),
@@ -258,17 +264,32 @@ impl Store {
                 csv,
                 &plan.days,
             );
-            plan.confirmation = Some(fingerprint(&binding)?);
+            plan.confirmation = Some(if choices.is_empty() {
+                fingerprint(&binding)?
+            } else {
+                fingerprint(&(binding, plan.choices()))?
+            });
         }
         Ok(plan)
     }
     pub fn preview_backfill(&self, csv: &str) -> Result<Backfill> {
+        self.preview_with_choices(csv, &[])
+    }
+    pub fn preview_with_choices(&self, csv: &str, choices: &[FieldChoice]) -> Result<Backfill> {
         let (entries, batches) = self.records()?;
-        self.preview(csv, &entries, &batches)
+        self.preview(csv, &entries, &batches, choices)
     }
     pub fn backfill(&self, csv: &str, confirmation: &str) -> Result<usize> {
+        self.backfill_with_choices(csv, confirmation, &[])
+    }
+    pub fn backfill_with_choices(
+        &self,
+        csv: &str,
+        confirmation: &str,
+        choices: &[FieldChoice],
+    ) -> Result<usize> {
         let (entries, batches, read) = self.checked_records()?;
-        let plan = self.preview(csv, &entries, &batches)?;
+        let plan = self.preview(csv, &entries, &batches, choices)?;
         ensure!(
             plan.confirmation.as_deref() == Some(confirmation),
             "入力・履歴・保存先を再確認してください"
