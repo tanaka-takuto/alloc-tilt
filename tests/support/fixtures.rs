@@ -13,6 +13,7 @@ pub fn legacy_sample() -> Input {
     let source = "架空データ".to_string();
     let mut input = Input {
         plan: Plan {
+            schedule:None,
             strategy: Strategy::Tiered,
             funding: CASH.into(),
             assets: vec![Asset {

@@ -121,7 +121,14 @@ macro_rules! record {
         }
     };
 }
-record!(Plan { #[serde(default,skip_serializing_if="Strategy::legacy")] strategy:Strategy, funding:String, assets:Vec<Asset>, products:Vec<Product> });
+record!(Plan { #[serde(default,skip_serializing_if="Strategy::legacy")] strategy:Strategy, funding:String, assets:Vec<Asset>, products:Vec<Product>, #[serde(default,skip_serializing_if="Option::is_none")] schedule:Option<Schedule> });
+record!(Schedule {first_yen:u64, points:Vec<AllocationPoint>});
+record!(AllocationPoint { total_yen:u64, allocations:Vec<Allocation> });
+mod schedule;
+record!(Allocation {
+    asset: String,
+    base_bp: u64
+});
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -258,7 +265,9 @@ fn distribute(total: u64, weights: &[u64]) -> Vec<u64> {
 }
 impl Plan {
     pub fn version(&self) -> u32 {
-        if self.has_minimum() {
+        if self.schedule.is_some() {
+            6
+        } else if self.has_minimum() {
             5
         } else if self.strategy == Strategy::Weighted {
             4
@@ -432,10 +441,7 @@ impl Input {
             },
             "現金と各資産の市場データを過不足なく登録してください"
         );
-        ensure!(
-            rows.iter().map(|r| r.base_bp).sum::<u64>() == FULL,
-            "基本配分の合計を100%にしてください"
-        );
+        plan.validate_schedule()?;
         if allocation_only {
             return Ok(None);
         }
@@ -512,6 +518,10 @@ impl Input {
                 .value += value;
             total += value;
         }
+        for (row, base) in rows.iter_mut().zip(plan.base_bps(total)) {
+            row.base_bp = base;
+            row.target_bp = row.base_bp;
+        }
         if weighted && self.unavailable(as_of).is_some() {
             return Ok(None);
         }
@@ -520,7 +530,7 @@ impl Input {
             "総資産額が0円です。数量または現金を入力してください"
         );
         let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
-            let (weights, targets) = if plan.has_minimum() {
+            let (weights, targets) = if plan.has_minimum() || plan.schedule.is_some() {
                 bounds::allocate(self, &mut rows, total)?
             } else {
                 let weights = if weighted {

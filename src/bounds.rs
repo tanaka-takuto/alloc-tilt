@@ -12,7 +12,7 @@ impl Plan {
         self.assets.iter().any(|a| a.minimum_yen > 0)
     }
     pub(crate) fn constraint_error(&self, total: u64) -> Option<String> {
-        if !self.has_minimum() {
+        if !self.has_minimum() && self.schedule.is_none() {
             return None;
         }
         let minimum: u64 = self.assets.iter().map(|a| a.minimum_yen).sum();
@@ -23,7 +23,8 @@ impl Plan {
             ));
         }
         let mut capacity = 0;
-        for a in &self.assets {
+        let bases = self.base_weights(total);
+        for (n, a) in self.assets.iter().enumerate() {
             let cap = a.ceiling(total);
             if a.minimum_yen > cap {
                 return Some(format!(
@@ -32,7 +33,11 @@ impl Plan {
                     a.minimum_yen - cap
                 ));
             }
-            capacity += if a.base_bp == 0 { a.minimum_yen } else { cap };
+            capacity += if bases[n].is_zero() {
+                a.minimum_yen
+            } else {
+                cap
+            };
         }
         (capacity < total).then(|| {
             format!(

@@ -34,6 +34,75 @@ pub fn cap_text(cap: u64, row: &Row) -> String {
     )
 }
 
+pub fn allocation_curve(
+    plan: &alloc_tilt::Plan,
+    total: Option<u64>,
+    max: u64,
+    index: usize,
+) -> Div {
+    let anchors = plan.anchors();
+    let mut samples = vec![(0., plan.allocation_at(0, index) as f64)];
+    let x = |amount: u64| amount as f64 / max as f64;
+    for (n, &end) in anchors.iter().enumerate() {
+        let value = plan.allocation_at(n, index) as f64;
+        if n > 0 {
+            let start = anchors[n - 1];
+            let before = plan.allocation_at(n - 1, index) as f64;
+            for k in 1..32 {
+                let t = k as f64 / 32.;
+                samples.push((
+                    x(start) + (x(end) - x(start)) * t,
+                    before + (value - before) * t * t * (3. - 2. * t),
+                ));
+            }
+        }
+        samples.push((x(end), value));
+    }
+    samples.push((1., samples.last().unwrap().1));
+    let marker = total.map(x);
+    let ticks: Vec<_> = anchors.into_iter().map(x).collect();
+    let graph = canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            let pos = |x: f64, y: f64| {
+                point(
+                    b.left() + b.size.width * x as f32,
+                    b.bottom() - b.size.height * (y / FULL as f64) as f32,
+                )
+            };
+            for y in [0., 5000., 10000.] {
+                window.paint_quad(fill(
+                    Bounds::new(pos(0., y), size(b.size.width, px(1.))),
+                    rgb(0xdbe5e5),
+                ));
+            }
+            for x in ticks {
+                window.paint_quad(fill(
+                    Bounds::new(pos(x, 10000.), size(px(1.), b.size.height)),
+                    rgb(0xdbe5e5),
+                ));
+            }
+            let mut path = PathBuilder::stroke(px(2.5));
+            path.move_to(pos(samples[0].0, samples[0].1));
+            for (x, y) in samples.into_iter().skip(1) {
+                path.line_to(pos(x, y));
+            }
+            if let Ok(line) = path.build() {
+                window.paint_path(line, rgb(0x087467));
+            }
+            if let Some(x) = marker {
+                window.paint_quad(fill(
+                    Bounds::new(pos(x, 10000.), size(px(2.), b.size.height)),
+                    rgb(0xc24423),
+                ));
+            }
+        },
+    )
+    .w_full()
+    .h(px(74.));
+    div().px_2().py_1().child(graph)
+}
+
 pub fn plot(input: &Input, n: usize, row: &Row) -> Div {
     let Some(curve) = Curve::new(input, n) else {
         return div();
