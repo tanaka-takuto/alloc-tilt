@@ -275,9 +275,9 @@ impl Plan {
     }
     pub fn version(&self) -> u32 {
         let original = self.original_version();
-        if (4..=6).contains(&original)
-            && ((original == 4 && self.needs_bounds()) || self.has_fractional_power())
-        {
+        if (4..=6).contains(&original) && self.has_fractional_power() {
+            9
+        } else if original == 4 && self.needs_bounds() {
             8
         } else {
             original
@@ -347,7 +347,7 @@ impl Input {
     ) -> Result<Option<Report>> {
         let Self { plan, data } = self;
         // Format 4 capped ratios before rounding, but did not cap whole yen.
-        let bounds = matches!(version, 5..=8);
+        let bounds = matches!(version, 5..=9);
         let weighted = plan.strategy == Strategy::Weighted;
         let allocation_only = weighted && data.missing() && plan.products.is_empty();
         if !allocation_only {
@@ -572,7 +572,7 @@ impl Input {
         let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
             let (weights, targets) = if bounds {
                 let (weights, targets, decision) =
-                    bounds::allocate(self, &mut rows, total, shocks, version >= 7)?;
+                    bounds::allocate(self, &mut rows, total, shocks, matches!(version, 7 | 9))?;
                 rebalance = decision;
                 (weights, targets)
             } else {

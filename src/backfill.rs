@@ -76,47 +76,50 @@ fn aggregate(asset: &str) -> bool {
         .split(|c: char| c.is_whitespace() || matches!(c, '_' | '-'))
         .collect::<String>();
     // NFKC already folded full-width parentheses, latin text and yen signs.
-    // Ignore trailing annotations on aggregate labels (units, tax basis, etc.).
-    let mut name = normalized.as_str();
-    for (open, close) in [('(', ')'), ('[', ']'), ('【', '】')] {
-        if let Some((label, _)) = name.strip_suffix(close).and_then(|s| s.rsplit_once(open)) {
-            name = label;
-            break;
-        }
-    }
-    let name = ["日本円", "千円", "万円", "円", "¥", "jpy", "yen"]
+    // A qualifier or unit does not turn a subtotal into another holding.
+    if ["合計", "総計", "小計", "総額"]
         .iter()
-        .find_map(|unit| name.strip_suffix(unit))
-        .unwrap_or(name);
-    let name = name.trim_end_matches(':');
-    if ["合計", "総計", "小計"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
+        .any(|word| normalized.contains(word))
     {
         return true;
     }
+    let mut name = normalized.as_str();
+    loop {
+        name = name.trim_end_matches([':', '。', '.']);
+        let shorter = [('(', ')'), ('[', ']'), ('【', '】')]
+            .into_iter()
+            .find_map(|(open, close)| {
+                name.strip_suffix(close)?
+                    .rsplit_once(open)
+                    .map(|(label, _)| label)
+            })
+            .or_else(|| {
+                ["日本円", "千円", "万円", "円", "¥", "jpy", "yen"]
+                    .iter()
+                    .find_map(|unit| name.strip_suffix(unit))
+            });
+        let Some(label) = shorter else { break };
+        name = label;
+    }
     matches!(
         name,
-        "総額"
-            | "総資産"
+        "総資産"
             | "総資産額"
             | "総評価額"
             | "総資産評価額"
-            | "資産評価総額"
-            | "評価総額"
             | "評価額計"
             | "資産計"
             | "資産額計"
-            | "資産総額"
-            | "合計金額"
-            | "合計額"
-            | "合計評価額"
-            | "合計資産額"
-            | "合計資産"
-            | "合計残高"
             | "計"
             | "total"
             | "totalassets"
+            | "assetstotal"
+            | "assettotal"
+            | "totalasset"
+            | "totalassetvalue"
+            | "totalbalance"
+            | "totalportfolio"
+            | "totalportfoliovalue"
             | "totalvalue"
             | "totalamount"
             | "portfoliovalue"

@@ -61,6 +61,13 @@ fn invalid_rows_and_reserved_headers() {
         "Total Value [¥]",
         "Total (yen)",
         "total_assets",
+        "資産合計額",
+        "合計（円）：",
+        "評価額合計金額",
+        "総評価額（円）［参考］",
+        "資産総額：円",
+        "保有資産合計（時価）",
+        "Assets Total",
     ] {
         let csv = format!("日付,株式,現金,{name}\n2024/1/1,100,200,300");
         let p = preview_csv(&csv, &[], &[]).unwrap();

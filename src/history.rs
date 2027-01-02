@@ -23,6 +23,27 @@ record!(Entry {
     checksum: String
 });
 impl Snapshot {
+    fn matches_calculation(&self) -> Result<bool> {
+        let day = parse(&self.as_of)?;
+        let plan = &self.input.plan;
+        let current = plan.version();
+        if self.version == 8 && current == 9 {
+            // Two development builds wrote format 8. The first used the
+            // historical root only for capped fixed allocations. The second
+            // used the exact tie rule for all fractional powers.
+            if plan.original_version() == 4
+                && plan.needs_bounds()
+                && self.input.evaluate_version(day, &[], 8)? == self.report
+            {
+                return Ok(true);
+            }
+            return Ok(self.input.evaluate_version(day, &[], 9)? == self.report);
+        }
+        Ok(
+            (self.version == current || self.version == plan.original_version())
+                && self.input.evaluate_version(day, &[], self.version)? == self.report,
+        )
+    }
     pub fn stale(&self, day: Date) -> bool {
         // A saved proposal can be blocked by whole-yen limits even when
         // all of its dates are still current.
@@ -57,7 +78,7 @@ impl Snapshot {
         Ok(std::borrow::Cow::Borrowed(report))
     }
     pub fn uses_old_roots(&self) -> bool {
-        matches!(self.version, 4..=6) && self.input.plan.has_fractional_power()
+        matches!(self.version, 4..=6 | 8) && self.input.plan.has_fractional_power()
     }
 }
 record!(Update {
@@ -230,12 +251,10 @@ impl Directory {
                 .with_context(|| format!("履歴 {revision} を読み込めません"))?;
             let s = &entry.snapshot;
             ensure!(
-                (s.version == s.input.plan.version()
-                    || s.version == s.input.plan.original_version())
-                    && s.revision == revision
+                s.revision == revision
                     && s.previous == history.last().map_or("", |h| &h.checksum)
                     && digest(s)? == entry.checksum
-                    && s.input.evaluate_version(parse(&s.as_of)?, &[], s.version)? == s.report,
+                    && s.matches_calculation()?,
                 "履歴 {revision} の整合性を確認できません"
             );
             if s.input.plan.strategy == Strategy::Weighted {
@@ -656,7 +675,7 @@ mod publication {
 #[cfg(test)]
 #[test]
 fn historical_root_rounding_is_confined_to_replay() {
-    for version in 4..=6 {
+    for version in [8, 4, 5, 6] {
         let home = tempfile::tempdir().unwrap();
         let store = Directory(
             home.path().canonicalize().unwrap(),
@@ -668,7 +687,9 @@ fn historical_root_rounding_is_confined_to_replay() {
             a.base_bp = base;
         }
         input.plan.assets[1].sensitivity = Sensitivity::Half;
-        if version == 5 {
+        if version == 8 {
+            input.plan.assets[1].cap_bp = 9000;
+        } else if version == 5 {
             input.plan.assets[1].minimum_yen = 1;
         } else if version == 6 {
             input.plan.schedule = Some(Schedule {
@@ -704,8 +725,16 @@ fn historical_root_rounding_is_confined_to_replay() {
         )
         .unwrap();
         let next = store.save(Some(&original), input).unwrap();
-        assert_eq!(next.snapshot.version, 8);
+        assert_eq!(next.snapshot.version, 9);
         assert_eq!(next.snapshot.report.as_ref().unwrap().rows[1].target, 2);
+        let mut interim = next.snapshot.clone();
+        interim.version = 8;
+        assert!(interim.matches_calculation().unwrap());
+        interim.report.as_mut().unwrap().rows[1].target = 0;
+        assert!(!interim.matches_calculation().unwrap());
+        let mut wrong = original.snapshot.clone();
+        wrong.version = 9;
+        assert!(!wrong.matches_calculation().unwrap());
         assert_eq!(
             *original.snapshot.current_report(day).unwrap(),
             *next.snapshot.report.as_ref().unwrap()
