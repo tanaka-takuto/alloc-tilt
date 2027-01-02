@@ -68,6 +68,16 @@ fn invalid_rows_and_reserved_headers() {
         "資産総額：円",
         "保有資産合計（時価）",
         "Assets Total",
+        "【総評価額】",
+        "【総評価額（円）】",
+        "（総資産額）［参考］",
+        "■総評価額■",
+        "「資産総額」",
+        "《Ｔｏｔａｌ　Ａｓｓｅｔｓ》",
+        "【参考】総評価額（￥）",
+        "保有資産（合計）",
+        "保有資産総評価額",
+        "合計_全体",
     ] {
         let csv = format!("日付,株式,現金,{name}\n2024/1/1,100,200,300");
         let p = preview_csv(&csv, &[], &[]).unwrap();
@@ -107,6 +117,24 @@ fn invalid_rows_and_reserved_headers() {
     ] {
         let p = preview_csv(csv, &[], &[]).unwrap();
         assert!(!p.errors.is_empty() && p.days.is_empty());
+    }
+}
+
+#[test]
+fn market_cap_weighting_is_not_an_aggregate() {
+    for name in [
+        "全世界株式（時価総額加重）",
+        "時価総額加重インデックス",
+        "総合計画ファンド",
+    ] {
+        for csv in [
+            format!("日付,{name},現金\n2024/1/1,100,200"),
+            format!("日付,資産名,評価額\n2024/1/1,{name},100\n2024/1/1,現金,200"),
+        ] {
+            let p = preview_csv(&csv, &[], &[]).unwrap();
+            assert!(p.errors.is_empty(), "{name}");
+            assert_eq!(p.days[0].total(), Some(300));
+        }
     }
 }
 

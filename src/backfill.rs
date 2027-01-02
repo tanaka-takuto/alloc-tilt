@@ -75,38 +75,37 @@ fn aggregate(asset: &str) -> bool {
         .to_ascii_lowercase()
         .split(|c: char| c.is_whitespace() || matches!(c, '_' | '-'))
         .collect::<String>();
-    // NFKC already folded full-width parentheses, latin text and yen signs.
-    // A qualifier or unit does not turn a subtotal into another holding.
-    if ["合計", "総計", "小計", "総額"]
+    // Check text both inside and outside brackets. The entire heading may
+    // be enclosed, and a unit or a subtotal may itself be an annotation.
+    normalized
+        .split(|c: char| !c.is_alphanumeric())
+        .any(aggregate_word)
+}
+fn aggregate_word(word: &str) -> bool {
+    let name = ["日本円", "千円", "万円", "円", "jpy", "yen"]
         .iter()
-        .any(|word| normalized.contains(word))
+        .find_map(|unit| word.strip_suffix(unit))
+        .unwrap_or(word);
+    // Match accounting terms at the end, not fragments of fund names
+    // such as 時価総額加重 or 総合計画.
+    let stem = ["評価額", "資産額", "資産", "金額", "残高", "時価", "額"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name);
+    if ["合計", "総計", "小計", "総額", "総評価額", "総資産額"]
+        .iter()
+        .any(|term| name.starts_with(term) || name.ends_with(term) || stem.ends_with(term))
     {
         return true;
-    }
-    let mut name = normalized.as_str();
-    loop {
-        name = name.trim_end_matches([':', '。', '.']);
-        let shorter = [('(', ')'), ('[', ']'), ('【', '】')]
-            .into_iter()
-            .find_map(|(open, close)| {
-                name.strip_suffix(close)?
-                    .rsplit_once(open)
-                    .map(|(label, _)| label)
-            })
-            .or_else(|| {
-                ["日本円", "千円", "万円", "円", "¥", "jpy", "yen"]
-                    .iter()
-                    .find_map(|unit| name.strip_suffix(unit))
-            });
-        let Some(label) = shorter else { break };
-        name = label;
     }
     matches!(
         name,
         "総資産"
-            | "総資産額"
-            | "総評価額"
             | "総資産評価額"
+            | "総時価"
+            | "総残高"
+            | "総保有額"
+            | "総金額"
             | "評価額計"
             | "資産計"
             | "資産額計"
