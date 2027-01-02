@@ -75,6 +75,7 @@ fn aggregate(asset: &str) -> bool {
     // annotations and also check the joined spelling (合 計, Total Assets).
     let lower = asset
         .to_ascii_lowercase()
+        .replace("s&p", "sp")
         .replace("u.s.", "us")
         .replace("u.s ", "us ");
     // Keep annotation boundaries so an account or currency label cannot
@@ -127,12 +128,21 @@ fn aggregate(asset: &str) -> bool {
         || name.match_indices("total").any(|(i, term)| {
             let offset = i + term.len();
             let descriptor = qualifier(offset);
+            let notes = &name[offset + descriptor.len()..];
             ends.contains(&offset)
                 || !fund_descriptor(descriptor)
                 // A note can follow a fund, but cannot hide another
                 // component of a sum, as in "Stock (JPY) + Bonds".
                 || outside_end > offset + descriptor.len()
-                || lower.split_once("total").is_some_and(|(_, tail)| tail.contains(['+', '&']))
+                || lower.split_once("total").is_some_and(|(_, tail)| {
+                    tail.contains(['+', '&'])
+                        || tail.split(|c: char| !c.is_ascii_alphabetic()).any(|word| {
+                            matches!(word, "and" | "plus" | "including" | "incl" | "combined" | "with")
+                        })
+                })
+                || ["stock", "bond", "equities", "reit", "含む"]
+                    .iter()
+                    .any(|word| notes.contains(word))
                 || [
                     "valuation",
                     "value",
@@ -200,6 +210,7 @@ fn market_cap_descriptor(text: &str) -> bool {
 fn is_sum_label(name: &str) -> bool {
     if [
         "合計",
+        "合算",
         "総計",
         "小計",
         "総資産",
@@ -240,7 +251,10 @@ fn sum_marker(name: &str) -> bool {
         {
             return true;
         }
-        !before.ends_with(['時', '設'])
+        let compound = before.ends_with('時')
+            || (before.ends_with('設') && !before.ends_with("建設") && !before.ends_with("施設"))
+            || before.ends_with('家') && after.starts_with(['用', '簿']);
+        !compound
             && !after.starts_with('量')
             && (!after.starts_with('画') || after.starts_with("画面"))
     })
