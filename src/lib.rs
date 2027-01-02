@@ -126,7 +126,9 @@ record!(Plan { #[serde(default,skip_serializing_if="Strategy::legacy")] strategy
 record!(Schedule {first_yen:u64, points:Vec<AllocationPoint>});
 record!(AllocationPoint { total_yen:u64, allocations:Vec<Allocation> });
 mod schedule;
+mod simulation;
 mod tolerance;
+pub use simulation::*;
 record!(Allocation {
     asset: String,
     base_bp: u64
@@ -317,6 +319,9 @@ impl Input {
         })
     }
     pub fn evaluate(&self, as_of: Date) -> Result<Option<Report>> {
+        self.evaluate_shocked(as_of, &[])
+    }
+    fn evaluate_shocked(&self, as_of: Date, shocks: &[Shock]) -> Result<Option<Report>> {
         let Self { plan, data } = self;
         let weighted = plan.strategy == Strategy::Weighted;
         let allocation_only = weighted && data.missing() && plan.products.is_empty();
@@ -541,12 +546,13 @@ impl Input {
         let mut rebalance = None;
         let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
             let (weights, targets) = if plan.needs_bounds() {
-                let (weights, targets, decision) = bounds::allocate(self, &mut rows, total)?;
+                let (weights, targets, decision) =
+                    bounds::allocate(self, &mut rows, total, shocks)?;
                 rebalance = decision;
                 (weights, targets)
             } else {
                 let weights = if weighted {
-                    inverse::weighted(self, &mut rows)?
+                    inverse::weighted(self, &mut rows, shocks)?
                 } else {
                     inverse::weights(self, &mut rows)
                 };

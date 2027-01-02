@@ -55,8 +55,9 @@ pub(super) fn allocate(
     input: &Input,
     rows: &mut [Row],
     total: u64,
+    shocks: &[Shock],
 ) -> Result<(Vec<BigUint>, Vec<u64>, Option<Rebalance>)> {
-    let raw = weighted::raw_weights(input, rows)?;
+    let raw = weighted::raw_weights(input, rows, shocks)?;
     let assets = &input.plan.assets;
     let weights = solve(&raw.values, assets, rows, total, FULL as u128);
     let mut yen = inverse::shares(total, &weights);

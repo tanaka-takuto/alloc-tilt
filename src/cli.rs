@@ -54,13 +54,17 @@ fn evaluation(i: &Input) -> Result<Value> {
 pub fn run(args: &[String]) -> Result<Value> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["simulate"] => {
+            let s: Scenario = serde_json::from_reader(std::io::stdin().lock())?;
+            return Ok(json!(s.input.simulate(today(), &s.shocks)?));
+        }
         ["calculate"] => {
             let i: Input = serde_json::from_reader(std::io::stdin().lock())?;
             return evaluation(&i);
         }
         ["--help"] => {
             return Ok(
-                json!({"commands":["calculate < input","show","template","validate < update","import < update","history","replay N"]}),
+                json!({"commands":["calculate < input","simulate < scenario","show","template","validate < update","import < update","history","replay N"]}),
             );
         }
         ["show" | "template" | "history" | "validate" | "import"] | ["replay", _] => {}

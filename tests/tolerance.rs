@@ -214,3 +214,48 @@ fn near_boundary_does_not_depend_on_asset_order() {
         check(&i, decision);
     }
 }
+
+#[test]
+fn simulation_uses_shocked_targets_for_tolerance_and_cash() {
+    let mut i = flat(500000);
+    i.plan.assets[1].sensitivity = Sensitivity::Half;
+    let q = i.data.positions[0].quote.as_mut().unwrap();
+    q.peak.as_mut().unwrap().nav = q.nav;
+    for a in &mut i.plan.assets {
+        a.tolerance_bp = Some(1000);
+    }
+    let before = i.clone();
+    let simulate = |bp| {
+        i.simulate(
+            today(),
+            &[Shock {
+                asset: i.plan.assets[1].name.clone(),
+                drop_bp: bp,
+            }],
+        )
+        .unwrap()
+    };
+    let small = simulate(100);
+    let large = simulate(3600);
+    assert_eq!(small.current.report, Some(i.calculate(today()).unwrap()));
+    let r = small.simulated.report.unwrap();
+    assert_eq!(r.rebalance, Some(Rebalance::Within));
+    assert_ne!(r.rows[1].tolerance.as_ref().unwrap().gap_yen, 0);
+    let f = small.simulated.funding.unwrap();
+    assert_eq!((f.buy, f.sell, f.required_cash), (0, 0, 0));
+    let r = large.simulated.report.unwrap();
+    assert_eq!(r.rebalance, Some(Rebalance::ToTarget));
+    // 0.50 / sqrt(0.64) normalized by 1.125 gives 5/9.
+    // The other two assets have larger fractional remainders.
+    assert_eq!(r.rows[1].target, 455555);
+    assert_eq!(r.rows[1].tolerance.as_ref().unwrap().reason, Reason::Below);
+    assert_eq!(
+        r.rows[0].tolerance.as_ref().unwrap().reason,
+        Reason::Funding
+    );
+    let f = large.simulated.funding.unwrap();
+    assert_eq!(f.buy, r.rows[1].trade as u64);
+    assert_eq!(f.required_cash, (-r.rows[0].trade) as u64);
+    assert_eq!(f.buy - f.sell, f.required_cash);
+    assert_eq!(i, before);
+}

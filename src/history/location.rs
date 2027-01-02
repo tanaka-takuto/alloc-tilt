@@ -79,7 +79,11 @@ impl Directory {
 }
 impl Store {
     pub fn open() -> Result<Self> {
-        Self::at(Directory::base()?)
+        Self::at(Directory::base(true)?)
+    }
+    /// Refresh a saved snapshot without initializing a missing store.
+    pub fn open_existing() -> Result<Self> {
+        Self::open_at(Directory::base(false)?, false)
     }
     fn settings(base: &Directory) -> Result<Vec<String>> {
         base.check_location()?;
@@ -115,6 +119,9 @@ impl Store {
         Ok(files)
     }
     fn at(base: Directory) -> Result<Self> {
+        Self::open_at(base, true)
+    }
+    fn open_at(base: Directory, create: bool) -> Result<Self> {
         base.1.lock()?;
         let name = PORTFOLIO;
         let files = Self::settings(&base)?;
@@ -135,7 +142,8 @@ impl Store {
             );
             (dir, Some(loc))
         } else {
-            if let Err(e) = mkdirat(&base.1, name, Mode::RWXU)
+            if create
+                && let Err(e) = mkdirat(&base.1, name, Mode::RWXU)
                 && e != rustix::io::Errno::EXIST
             {
                 return Err(e.into());
@@ -367,4 +375,22 @@ fn acl_inheritance_blocks_copy_and_append() {
     share(&dest);
     assert!(open().save(Some(&first), sample()).is_err());
     assert!(!dest.join("000000000002.json").exists());
+}
+
+#[test]
+fn refresh_never_creates_a_missing_portfolio() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let dir = || Directory::existing(base.clone()).unwrap();
+    let refresh = || Store::open_at(dir(), false);
+    assert!(refresh().is_err());
+    assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+    let entry = Store::at(dir()).unwrap().save(None, sample()).unwrap();
+    let path = base.join(PORTFOLIO);
+    let backup = base.join("backup");
+    std::fs::rename(&path, &backup).unwrap();
+    assert!(refresh().is_err());
+    assert!(!path.exists());
+    std::fs::rename(&backup, &path).unwrap();
+    assert_eq!(refresh().unwrap().load().unwrap(), [entry]);
 }
