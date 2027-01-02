@@ -14,7 +14,10 @@ fn balances(i: &Input) -> Value {
             .collect::<Vec<_>>()
     )
 }
-fn include_shortfalls(result: &mut Value, i: &Input) {
+fn include_strategy(result: &mut Value, i: &Input) {
+    if i.plan.schedule.is_some() {
+        result["base_bp"] = json!(i.total().map(|t| i.plan.base_bps(t)));
+    }
     if i.data.missing() || !i.plan.assets.iter().any(|a| a.minimum_yen > 0) {
         return;
     }
@@ -45,7 +48,7 @@ fn evaluation(i: &Input) -> Result<Value> {
             json!({"report":null,"total":i.total(),"balances":balances(i),"reason":i.unavailable(today())})
         }
     };
-    include_shortfalls(&mut result, i);
+    include_strategy(&mut result, i);
     Ok(result)
 }
 pub fn run(args: &[String]) -> Result<Value> {
@@ -84,7 +87,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             let reason = s.input.unavailable(today());
             let report = s.report.as_ref().filter(|_| reason.is_none());
             let mut result = json!({"revision":s.revision,"input":s.input.current(),"stale":s.report.is_some() && reason.is_some(),"allocation_only":s.input.data.missing(),"reason":reason,"total":s.input.total(),"balances":balances(&s.input),"report":report});
-            include_shortfalls(&mut result, &s.input);
+            include_strategy(&mut result, &s.input);
             if let Some(r) = report {
                 let mut buys = 0;
                 let mut sales = 0;

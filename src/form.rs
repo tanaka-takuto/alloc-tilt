@@ -222,7 +222,18 @@ impl Fields<7> {
         self.confirmed_name.clear();
     }
 }
+pub struct PointFields {
+    pub amount: Fields<1>,
+    pub ratios: Vec<Fields<1>>,
+}
+impl PointFields {
+    pub fn sum(&self, cx: &App) -> Option<u64> {
+        self.ratios.iter().map(|r| bp(&r.text(0, cx)).ok()).sum()
+    }
+}
 pub struct Form {
+    pub first: Option<Fields<1>>,
+    pub points: Vec<PointFields>,
     pub scroll: gpui::ScrollHandle,
     pub account: Fields<6>,
     pub assets: Vec<Fields<4>>,
@@ -240,6 +251,13 @@ impl Form {
             .account
             .inputs
             .iter()
+            .chain(self.first.iter().flat_map(|f| &f.inputs))
+            .chain(self.points.iter().flat_map(|p| {
+                p.amount
+                    .inputs
+                    .iter()
+                    .chain(p.ratios.iter().flat_map(|f| &f.inputs))
+            }))
             .chain(self.assets.iter().flat_map(|row| row.inputs.iter()))
             .chain(self.products.iter().flat_map(|row| row.inputs.iter()));
         let Some(b) = fields
@@ -265,6 +283,8 @@ impl Form {
 
     pub fn new(i: Option<&Input>, cx: &mut App) -> Self {
         let mut form = Self {
+            first: None,
+            points: vec![],
             scroll: Default::default(),
             account: Fields::new(
                 [
@@ -295,6 +315,19 @@ impl Form {
             }
         };
         if let Some(input) = i.map(Input::current) {
+            if let Some(s) = &input.plan.schedule {
+                form.first = Some(Fields::new([s.first_yen.to_string()], cx));
+                for point in &s.points {
+                    form.points.push(PointFields {
+                        amount: Fields::new([point.total_yen.to_string()], cx),
+                        ratios: point
+                            .allocations
+                            .iter()
+                            .map(|v| Fields::new([percent(v.base_bp)], cx))
+                            .collect(),
+                    });
+                }
+            }
             let cash = &input.plan.assets[0];
             let data = &input.data;
             form.account = Fields::new(
@@ -354,7 +387,51 @@ impl Form {
         }
         form
     }
+    pub fn add_point(&mut self, cx: &mut App) {
+        if self.first.is_none() {
+            self.first = Some(Fields::new([String::new()], cx));
+            return;
+        }
+        let values: Vec<_> = if let Some(last) = self.points.last() {
+            last.ratios.iter().map(|f| f.text(0, cx)).collect()
+        } else {
+            std::iter::once(self.account.text(3, cx))
+                .chain(self.assets.iter().map(|a| a.text(1, cx)))
+                .collect()
+        };
+        self.points.push(PointFields {
+            amount: Fields::new([String::new()], cx),
+            ratios: values.into_iter().map(|v| Fields::new([v], cx)).collect(),
+        });
+    }
+    pub fn remove_point(&mut self, index: usize) {
+        if index > 0 {
+            self.points.remove(index - 1);
+        } else if self.points.is_empty() {
+            self.first = None;
+        } else {
+            let p = self.points.remove(0);
+            self.first = Some(p.amount);
+            let mut fields = p.ratios.into_iter();
+            self.account.inputs[3] = fields.next().unwrap().inputs[0].clone();
+            for (a, f) in self.assets.iter_mut().zip(fields) {
+                a.inputs[1] = f.inputs[0].clone();
+            }
+        }
+    }
+    pub fn draft_total(&self, cx: &App) -> Option<u64> {
+        let cash = self.account.text(0, cx).parse::<u64>().ok()?;
+        self.products
+            .iter()
+            .try_fold(cash, |sum, row| {
+                sum.checked_add(row.text(1, cx).parse().ok()?)
+            })
+            .filter(|v| *v <= MAX)
+    }
     pub fn add_asset(&mut self, cx: &mut App) {
+        for p in &mut self.points {
+            p.ratios.push(Fields::new(["0".into()], cx));
+        }
         let values = Default::default();
         self.assets.push(Fields::new(values, cx))
     }
@@ -418,8 +495,40 @@ impl Form {
                 steps: vec![],
             });
         }
+        let schedule = if let Some(first) = &self.first {
+            let first_yen = first
+                .text(0, cx)
+                .parse()
+                .context("最初の設定額を円単位の整数で入力してください")?;
+            let mut points = vec![];
+            for (n, p) in self.points.iter().enumerate() {
+                let number = n + 2;
+                let total_yen = p.amount.text(0, cx).parse().with_context(|| {
+                    format!("設定 {number} の金額を円単位の整数で入力してください")
+                })?;
+                let allocations = assets
+                    .iter()
+                    .zip(&p.ratios)
+                    .map(|(a, r)| {
+                        Ok(Allocation {
+                            asset: a.name.clone(),
+                            base_bp: bp(&r.text(0, cx))
+                                .with_context(|| format!("設定 {number} の{}の配分", a.name))?,
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                points.push(AllocationPoint {
+                    total_yen,
+                    allocations,
+                });
+            }
+            Some(Schedule { first_yen, points })
+        } else {
+            None
+        };
         Ok(Input {
             plan: Plan {
+                schedule,
                 strategy: Strategy::Weighted,
                 funding: String::new(),
                 assets,
@@ -498,6 +607,26 @@ fn percentages() {
     assert!(bp("1.001").is_err());
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn edit_schedule(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut form = Form::new(Some(&crate::fixtures::weighted_sample()), cx);
+        form.add_point(cx);
+        form.first.as_ref().unwrap().inputs[0].update(cx, |f, _| f.content = "500000".into());
+        form.add_point(cx);
+        let p = &form.points[0];
+        p.amount.inputs[0].update(cx, |f, _| f.content = "1500000".into());
+        for (r, v) in p.ratios.iter().zip(["40", "60", "0"]) {
+            r.inputs[0].update(cx, |f, _| f.content = v.into());
+        }
+        let input = form.read(cx).unwrap();
+        assert_eq!(input.calculate(today()).unwrap().rows[0].base_bp, 3000);
+        assert_eq!(Form::new(Some(&input), cx).read(cx).unwrap(), input);
+        form.add_asset(cx);
+        assert_eq!(form.points[0].ratios[3].text(0, cx), "0");
+    });
+}
 #[cfg(test)]
 #[gpui::test]
 fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
@@ -586,6 +715,16 @@ impl Form {
             v.extend(row.read(cx));
 
             v.push(format!("{:?}", row.sensitivity));
+        }
+        if let Some(first) = &self.first {
+            v.push("schedule".into());
+            v.extend(first.read(cx));
+            for p in &self.points {
+                v.extend(p.amount.read(cx));
+                for f in &p.ratios {
+                    v.extend(f.read(cx));
+                }
+            }
         }
         for row in &self.products {
             v.extend(row.read(cx));

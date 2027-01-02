@@ -62,6 +62,11 @@ fn workflow() {
     };
     let none = Value::Null;
     assert_eq!(run("history", &none, true), json!([]));
+    let mut scheduled = json!(weighted_sample());
+    scheduled["plan"]["schedule"] = json!({"first_yen":0,"points":[{"total_yen":2000000,"allocations":[{"asset":"現金","base_bp":4000},{"asset":"海の株式","base_bp":6000},{"asset":"森の債券","base_bp":0}]}]});
+    let calculated = run("calculate", &scheduled, true);
+    assert_eq!(calculated["base_bp"], json!([3000, 5500, 1500]));
+    assert_eq!(calculated["rows"][0]["base_bp"], 3000);
     let first = seed(&home);
     let sample = first["snapshot"]["input"].clone();
     let r = run("calculate", &sample, true);

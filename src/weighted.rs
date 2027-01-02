@@ -72,13 +72,15 @@ impl Input {
                 }
             })
             .collect();
+        let bases = i.plan.base_bps(values.iter().sum());
         let ratios = distribute(FULL, &values);
         i.plan
             .assets
             .iter()
             .zip(values)
             .zip(ratios)
-            .map(|((a, v), bp)| (a.name.clone(), v, bp, a.base_bp))
+            .enumerate()
+            .map(|(n, ((a, v), bp))| (a.name.clone(), v, bp, bases[n]))
             .collect()
     }
     pub fn minimum_error(&self) -> Option<String> {
@@ -98,7 +100,7 @@ impl Input {
         self.plan.constraint_error(self.total()?)
     }
     pub fn unavailable(&self, day: Date) -> Option<String> {
-        if self.plan.has_minimum()
+        if (self.plan.has_minimum() || self.plan.schedule.is_some())
             && let Some(reason) = self.minimum_error()
         {
             if !self.data.missing() && fresh(&self.data.date, &self.data.source, day).is_err() {
@@ -133,8 +135,11 @@ impl Input {
         }
         self.balances()
             .into_iter()
-            .find(|(a, v, _, _)| a != CASH && *v == 0)
-            .map(|(a, _, _, _)| format!("{a} は保有なし、または評価額が0円です"))
+            .zip(self.plan.base_weights(total))
+            .find(|((a, v, _, _), base)| {
+                a != CASH && *v == 0 && (!base.is_zero() || self.plan.schedule.is_none())
+            })
+            .map(|((a, _, _, _), _)| format!("{a} は保有なし、または評価額が0円です"))
     }
     fn remaining(&self, asset: &str, previous: Option<&Self>) -> Option<Fraction> {
         if asset == CASH {
@@ -218,7 +223,12 @@ pub struct Change {
 pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint>> {
     let mut weights = Vec::new();
     let scale = BigUint::from(10u64).pow(80);
-    for (asset, row) in input.plan.assets.iter().zip(rows) {
+    let bases = input.plan.base_weights(rows.iter().map(|r| r.value).sum());
+    for ((asset, row), base) in input.plan.assets.iter().zip(rows).zip(bases) {
+        if row.value == 0 && base.is_zero() && asset.name != CASH {
+            weights.push(Fraction::zero());
+            continue;
+        }
         let remaining = input.remaining(&asset.name, None).with_context(|| {
             format!(
                 "{} の保有なし、または評価額が0円です。下落率を計算できません",
@@ -246,7 +256,7 @@ pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint
                 }
             }
         };
-        weights.push(weight * BigUint::from(asset.base_bp));
+        weights.push(weight * base);
     }
     let common: BigUint = weights.iter().map(Fraction::denom).product();
     Ok(weights

@@ -86,6 +86,77 @@ fn money(n: u64) -> String {
     }
     out + " 円"
 }
+fn schedule_view(plan: &Plan, total: Option<u64>, report: Option<&Report>) -> Div {
+    let anchors = plan.anchors();
+    let max = anchors
+        .last()
+        .copied()
+        .unwrap_or_default()
+        .max(total.unwrap_or_default())
+        .max(1);
+    let mut view = card().child(title("総資産と基本配分"));
+    let current = total.map(|v| plan.base_bps(v));
+    let range = total.map(|v| {
+        let right = anchors.partition_point(|a| *a <= v);
+        if right == 0 || right == anchors.len() || anchors[right - 1] == v {
+            let index = right.saturating_sub(1);
+            (index, index)
+        } else {
+            (right - 1, right)
+        }
+    });
+    if let (Some(v), Some((l, r))) = (total, range) {
+        let basis = if l == r {
+            format!("{} の設定を適用", money(anchors[l]))
+        } else {
+            format!("{} と {} の間を補間", money(anchors[l]), money(anchors[r]))
+        };
+        view = view.child(
+            div()
+                .debug_selector(|| "現在の総資産".into())
+                .child(format!("総資産 {}（現金を含む）　{basis}", money(v))),
+        );
+    } else {
+        view = view.child(muted("保有額を入力すると現在位置が表示されます。"));
+    }
+    view = view.child(muted(format!(
+        "横軸 0 円 〜 {}　縦軸 0 〜 100%　灰色は設定額、赤は現在位置",
+        money(max)
+    )));
+    for (n, a) in plan.assets.iter().enumerate() {
+        let mut row = line().child(title(a.name.clone()));
+        if let (Some((l, r)), Some(bases)) = (range, &current) {
+            if l != r {
+                row = row.child(muted(format!(
+                    "両端 {}% → {}%",
+                    percent(plan.allocation_at(l, n)),
+                    percent(plan.allocation_at(r, n))
+                )));
+            }
+            row = row.child(format!("基本 {}%", percent(bases[n])));
+            if let Some(report) = report {
+                let target = &report.rows[n];
+                row = row.child(format!(
+                    "→ 目標 {}%（{}）",
+                    percent(target.target_bp),
+                    money(target.target)
+                ));
+            }
+        } else {
+            for (j, &v) in anchors.iter().enumerate() {
+                row = row.child(muted(format!(
+                    "{} で {}%",
+                    money(v),
+                    percent(plan.allocation_at(j, n))
+                )));
+            }
+        }
+        view = view
+            .child(row)
+            .child(crate::chart::allocation_curve(plan, total, max, n));
+    }
+    view
+}
 fn button(
     label: impl Into<SharedString>,
     cx: &mut Context<Dashboard>,
@@ -199,7 +270,19 @@ impl Dashboard {
         Ok((input, report))
     }
     fn allocation_panel(&self, cx: &App, report: Option<&Report>, compact: bool) -> Div {
-        let allocations = self.form.allocations(cx);
+        let mut allocations = self.form.allocations(cx);
+        let mut heading = "基本配分";
+        if self.form.first.is_some() {
+            heading = "最初の基本配分";
+            if let (Some(total), Ok(i)) = (self.form.draft_total(cx), self.form.allocation(cx))
+                && i.evaluate(today()).is_ok()
+            {
+                heading = "総資産に応じた基本配分";
+                for ((_, base), v) in allocations.iter_mut().zip(i.plan.base_bps(total)) {
+                    *base = Some(v);
+                }
+            }
+        }
         let sum: u64 = allocations.iter().filter_map(|(_, v)| *v).sum();
         let incomplete = allocations.iter().any(|(_, v)| v.is_none());
         let status = if sum == 0 && incomplete {
@@ -229,7 +312,7 @@ impl Dashboard {
                     div()
                         .debug_selector(|| format!("合計 {}", percent(sum)))
                         .font_weight(gpui::FontWeight::BOLD)
-                        .child(format!("基本配分　合計 {}%　{status}", percent(sum))),
+                        .child(format!("{heading}　合計 {}%　{status}", percent(sum))),
                 )
                 .child(list);
         }
@@ -274,7 +357,7 @@ impl Dashboard {
         card()
             .min_h_0()
             .gap_2()
-            .child(title("基本配分"))
+            .child(title(heading))
             .child(
                 div()
                     .debug_selector(|| format!("合計 {}", percent(sum)))
@@ -385,7 +468,16 @@ impl Dashboard {
             .child(track)
     }
     fn edit(&self, cx: &mut Context<Self>, preview: &Option<(Input, Report)>) -> Div {
-        let mut view = stack().child(card().child(title("現金")).child(self.form.account.render(
+        let mut view = stack();
+        if let Some(first) = &self.form.first {
+            let allocations = self.form.allocations(cx);
+            let sum: Option<u64> = allocations.iter().map(|(_, v)| *v).sum();
+            view=view.child(card().child(title("総資産に応じて基本配分を変更"))
+                .child(muted("設定額は小さい順に入力します。配分は設定額の間で滑らかに変わり、範囲外では最寄りの設定に固定されます。上限・最低保有額・感応度は共通です。"))
+                .child(self.point_header(0,first,sum,cx))
+                .child(muted("最初の設定額での配分は、下の現金と各資産の基本配分で編集します。")));
+        }
+        view = view.child(card().child(title("現金")).child(self.form.account.render(
             &self.form.scroll,
             [
                 "",
@@ -430,6 +522,9 @@ impl Dashboard {
                                             "所属商品があります"
                                         );
                                         s.form.assets.remove(n);
+                                        for p in &mut s.form.points {
+                                            p.ratios.remove(n + 1);
+                                        }
                                         Ok(())
                                     },
                                 ))
@@ -454,10 +549,89 @@ impl Dashboard {
             s.form.add_asset(cx);
             Ok(())
         });
-        view.child(line().child(add).child(button("保有資産へ →", cx, |s, cx| {
+        view = view.child(line().child(add).child(button("保有資産へ →", cx, |s, cx| {
             s.navigate(2, cx);
             Ok(())
-        })))
+        })));
+        if self.form.first.is_none() {
+            return view.child(
+                card()
+                    .child(title("総資産に応じた基本配分（任意）"))
+                    .child(muted(
+                        "現金を含む総資産に合わせて、複数の設定額の間で配分を滑らかに変えます。",
+                    ))
+                    .child(line().child(button("金額別の配分を設定", cx, |s, cx| {
+                        s.form.add_point(cx);
+                        s.form.scroll.set_offset(Default::default());
+                        Ok(())
+                    }))),
+            );
+        }
+        let names = self.form.allocations(cx);
+        for (n, p) in self.form.points.iter().enumerate() {
+            let mut ratios = line();
+            for ((name, _), f) in names.iter().zip(&p.ratios) {
+                ratios = ratios.child(
+                    stack()
+                        .gap_1()
+                        .child(name.clone())
+                        .child(f.render(&self.form.scroll, ["配分（%）"])),
+                );
+            }
+            view = view.child(
+                card()
+                    .child(self.point_header(n + 1, &p.amount, p.sum(cx), cx))
+                    .child(ratios),
+            );
+        }
+        view = view.child(line().child(button("＋ 設定額を追加", cx, |s, cx| {
+            s.form.add_point(cx);
+            Ok(())
+        })));
+        match self.form.allocation(cx).and_then(|i| {
+            i.evaluate(today())?;
+            Ok(i)
+        }) {
+            Ok(i) => view.child(schedule_view(
+                &i.plan,
+                self.form.draft_total(cx),
+                preview.as_ref().map(|(_, r)| r),
+            )),
+            Err(e) => view.child(div().text_color(rgb(0xa23d24)).child(format!("{e:#}"))),
+        }
+    }
+    fn point_header(
+        &self,
+        index: usize,
+        amount: &crate::form::Fields<1>,
+        sum: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let number = index + 1;
+        let label = if index == 0 && self.form.points.is_empty() {
+            "固定配分に戻す".to_owned()
+        } else {
+            format!("設定 {number} を削除")
+        };
+        let status = sum
+            .map(|v| format!("合計 {}%　{}", percent(v), allocation_status(v, false)))
+            .unwrap_or_else(|| "配分を確認してください".into());
+        line()
+            .child(title(format!("設定 {number}")))
+            .child(amount.render(&self.form.scroll, ["総資産（円）"]))
+            .child(
+                div()
+                    .text_color(rgb(if sum == Some(FULL) {
+                        0x096e63
+                    } else {
+                        0xa23d24
+                    }))
+                    .child(status),
+            )
+            .child(button(label, cx, move |s, _| {
+                s.form.remove_point(index);
+                Ok(())
+            }))
     }
     fn has_assets(&self, cx: &App) -> bool {
         self.form
@@ -676,6 +850,9 @@ fn allocation_summary(input: &Input) -> Div {
                 input.unavailable(today()).unwrap_or_default()
             )),
     );
+    if input.plan.schedule.is_some() {
+        view = view.child(schedule_view(&input.plan, input.total(), None));
+    }
     if let Some(total) = input.total() {
         view = view
             .child(muted(format!("総資産　確認日 {}", input.data.date)))
@@ -699,7 +876,11 @@ fn allocation_summary(input: &Input) -> Div {
                 .child(bar(bp, 0x527cc1))
         }
     } else {
-        view = view.child(title("基本配分"));
+        view = view.child(title(if input.plan.schedule.is_some() {
+            "最初の設定と共通の制約"
+        } else {
+            "基本配分"
+        }));
         for a in &input.plan.assets {
             let cap = if a.cap_bp == FULL {
                 "上限なし".into()
@@ -818,7 +999,11 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                 d.child(minimum_label(a, Some(row.value)))
             })
     }
-    body = body.child(table).child(title("目標の内訳"));
+    body = body.child(table);
+    if i.plan.schedule.is_some() {
+        body = body.child(schedule_view(&i.plan, Some(r.total), Some(r)));
+    }
+    body = body.child(title("目標の内訳"));
     let current = i.current();
     for (a, row) in i
         .plan
@@ -836,11 +1021,16 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
             .border_color(rgb(0xdbe5e5))
             .child(line().child(title(a.name.clone())).child(format!(
                 "基本 {}%　{}",
-                percent(a.base_bp),
+                percent(row.base_bp),
                 crate::chart::cap_text(a.cap_bp, row)
             )));
         if a.name != CASH {
-            block = if i.plan.strategy.legacy() {
+            block = if row.value == 0 && i.plan.schedule.is_some() {
+                block.child(format!(
+                    "保有なし・下落率なし　目標 {}%",
+                    percent(row.target_bp)
+                ))
+            } else if i.plan.strategy.legacy() {
                 let step = row
                     .matched
                     .as_ref()
@@ -1688,6 +1878,72 @@ impl Render for Dashboard {
     }
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn schedule_editor_preserves_drafts(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        let mut i = sample();
+        i.plan.schedule = Some(Schedule {
+            first_yen: 500000,
+            points: vec![AllocationPoint {
+                total_yen: 1500000,
+                allocations: i
+                    .plan
+                    .assets
+                    .iter()
+                    .zip([4000, 6000, 0])
+                    .map(|(a, base_bp)| Allocation {
+                        asset: a.name.clone(),
+                        base_bp,
+                    })
+                    .collect(),
+            }],
+        });
+        let form = Form::new(Some(&i), cx);
+        Dashboard {
+            state: Session {
+                original: form.values(cx),
+                ..Default::default()
+            },
+            form,
+            page: Page::Edit,
+            history: vec![],
+            error: String::new(),
+        }
+    });
+    for width in [1200., 820.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("現在の総資産").is_some());
+        view.read_with(cx, |s, cx| {
+            assert_eq!(s.draft(cx).unwrap().1.unwrap().rows[0].base_bp, 3000)
+        });
+    }
+    let click = |cx: &mut gpui::VisualTestContext, label: &'static str| {
+        let point = cx.debug_bounds(label).unwrap().center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx, "設定 1 を削除");
+    view.update(cx, |s, cx| {
+        assert_eq!(s.form.allocation(cx).unwrap().plan.assets[0].base_bp, 4000);
+        s.form.add_point(cx);
+        let draft = s.form.values(cx);
+        assert_ne!(draft, s.state.original);
+        s.navigate(2, cx);
+        s.navigate(1, cx);
+        assert_eq!(s.form.values(cx), draft);
+        assert!(s.draft(cx).is_err());
+        s.form.remove_point(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "固定配分に戻す");
+    view.read_with(cx, |s, cx| {
+        assert!(s.draft(cx).unwrap().0.plan.schedule.is_none())
+    });
+}
 #[cfg(test)]
 #[gpui::test]
 fn operation_flow(cx: &mut gpui::TestAppContext) {

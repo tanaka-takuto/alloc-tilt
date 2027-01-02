@@ -165,6 +165,7 @@ impl Curve {
         if input.plan.strategy.legacy() || index == 0 {
             return None;
         }
+        let bases = input.plan.curve_bases(input.total()?);
         let mut limits = if input.plan.has_minimum() {
             let total = input.total()?;
             if total == 0 || input.plan.constraint_error(total).is_some() {
@@ -183,7 +184,8 @@ impl Curve {
         let mut peers = Vec::new();
         let mut current = None;
         for (n, a) in input.plan.assets.iter().enumerate() {
-            let ratio = if n == 0 {
+            let base = bases[n];
+            let ratio = if n == 0 || (base == 0. && n != index) {
                 1.
             } else if input.plan.strategy == Strategy::Weighted {
                 input.remaining_float(&a.name)?
@@ -199,15 +201,12 @@ impl Curve {
             } else if let Some(limits) = &mut limits {
                 let total = limits.total;
                 limits.peers.push((
-                    a.base_bp as f64 * a.sensitivity.multiplier(1. / ratio),
+                    base * a.sensitivity.multiplier(1. / ratio),
                     a.minimum_yen as f64 / total as f64,
                     a.cap_bp as f64 / FULL as f64,
                 ));
-            } else if a.base_bp > 0 {
-                peers.push((
-                    a.base_bp as f64 * a.sensitivity.multiplier(1. / ratio),
-                    a.cap_bp as f64,
-                ))
+            } else if base > 0. {
+                peers.push((base * a.sensitivity.multiplier(1. / ratio), a.cap_bp as f64))
             }
         }
         peers.sort_by(|(w, c), (v, d)| (c / w).total_cmp(&(d / v)));
@@ -220,7 +219,7 @@ impl Curve {
         let a = input.plan.assets.get(index)?;
         Some(Self {
             limits,
-            base: a.base_bp as f64,
+            base: bases[index],
             cap: a.cap_bp as f64,
             stages,
             drop: 1. - current?,

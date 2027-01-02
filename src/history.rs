@@ -615,6 +615,46 @@ fn allocation_then_prices_preserve_old_records() {
 }
 
 #[test]
+fn schedule_history_replays_with_and_without_balances() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let mut i = weighted_sample();
+    let mut strategy = i.clone();
+    strategy.plan.products.clear();
+    strategy.data = Data::absent();
+    let old = store.save(None, strategy.clone()).unwrap();
+    assert!(!serde_json::to_string(&old).unwrap().contains("schedule"));
+    strategy.plan.schedule = Some(Schedule {
+        first_yen: 0,
+        points: vec![AllocationPoint {
+            total_yen: 2000000,
+            allocations: i
+                .plan
+                .assets
+                .iter()
+                .zip([4000, 6000, 0])
+                .map(|(a, base_bp)| Allocation {
+                    asset: a.name.clone(),
+                    base_bp,
+                })
+                .collect(),
+        }],
+    });
+    i.plan.schedule = strategy.plan.schedule.clone();
+    let saved = store.save(Some(&old), strategy).unwrap();
+    assert_eq!(saved.snapshot.version, 6);
+    let current = store.save(Some(&saved), i).unwrap();
+    assert_eq!(
+        current.snapshot.report.as_ref().unwrap().rows[0].base_bp,
+        3000
+    );
+    assert_eq!(store.load().unwrap(), [old, saved, current]);
+}
+
+#[test]
 fn missing_quotes_never_erase_price_constraints() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Directory(
