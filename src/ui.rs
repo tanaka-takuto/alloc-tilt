@@ -37,6 +37,7 @@ struct Session {
     discard: bool,
     read_failed: bool,
     showing_curves: bool,
+    constraint_warning: Option<String>,
 }
 fn stack() -> Div {
     div().flex().flex_col().gap_3().flex_shrink_0()
@@ -1244,8 +1245,11 @@ impl Render for Dashboard {
             None
         };
         let showing_curves = matches!(self.page, Page::Edit) && preview.is_some();
-        if showing_curves != self.state.showing_curves && matches!(self.page, Page::Edit) {
-            // Layout changes above the focused field when charts appear or disappear.
+        if editing
+            && (showing_curves != self.state.showing_curves
+                || constraint_error != self.state.constraint_warning)
+        {
+            // Charts and wrapping warnings can move the focused field out of view.
             let view = cx.weak_entity();
             window.defer(cx, move |w, cx| {
                 if let Some(view) = view.upgrade() {
@@ -1255,6 +1259,7 @@ impl Render for Dashboard {
             });
         }
         self.state.showing_curves = showing_curves;
+        self.state.constraint_warning = constraint_error.clone();
         let active = match self.page {
             Page::Start => 0,
             Page::Edit => 1,
@@ -2022,5 +2027,73 @@ fn minimum_stays_visible_when_curves_toggle(cx: &mut gpui::TestAppContext) {
         cx.run_until_parked();
         assert!(cx.debug_bounds("未算出の理由").unwrap().bottom() < px(h));
         assert!(cx.debug_bounds("差額 現金").is_none());
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn minimum_stays_visible_without_prices(cx: &mut gpui::TestAppContext) {
+    let mut i = sample();
+    i.data.positions[0].quote = None;
+    i.plan.assets[2].minimum_yen = 30_000;
+    i.plan.assets[2].cap_bp = 3000;
+    for (w, h) in [(640., 600.), (1100., 780.)] {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            crate::field::bind(cx);
+            let form = Form::new(Some(&i), cx);
+            let original = form.values(cx);
+            Dashboard {
+                history: vec![],
+                form,
+                page: Page::Start,
+                error: String::new(),
+                state: Session {
+                    original,
+                    ..Default::default()
+                },
+            }
+        });
+        cx.simulate_resize(gpui::size(px(w), px(h)));
+        cx.run_until_parked();
+        let menu = cx
+            .debug_bounds("アセットアロケーション設定")
+            .unwrap()
+            .center();
+        cx.simulate_click(menu, Default::default());
+        cx.run_until_parked();
+        for _ in 0..17 {
+            cx.simulate_keystrokes("tab")
+        }
+        cx.simulate_keystrokes("end");
+        for (key, expected) in [
+            ("1", "300001"),
+            ("2", "3000012"),
+            ("backspace", "300001"),
+            ("backspace", "30000"),
+        ] {
+            if key == "backspace" {
+                cx.simulate_keystrokes(key)
+            } else {
+                cx.simulate_input(key)
+            }
+            cx.run_until_parked();
+            view.read_with(cx, |s, cx| {
+                let b = s.form.asset_minimum_bounds(1, cx);
+                let viewport = s.form.scroll.bounds();
+                assert!(
+                    b.top() >= viewport.top() && b.bottom() <= viewport.bottom(),
+                    "{w} {b:?} {viewport:?}"
+                );
+                assert!(!s.state.showing_curves);
+                assert_eq!(s.form.assets[1].text(3, cx), expected);
+                assert_eq!(
+                    s.draft(cx).unwrap().0.minimum_error().is_some(),
+                    s.form.assets[1].text(3, cx) != "30000"
+                );
+            });
+        }
+        view.read_with(cx, |s, cx| {
+            assert_eq!(s.form.assets[1].text(3, cx), "30000")
+        });
     }
 }
