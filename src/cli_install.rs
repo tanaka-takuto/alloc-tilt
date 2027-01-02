@@ -2,7 +2,6 @@
 #[path = "private_output.rs"]
 mod permissions;
 use anyhow::{Context, Result, ensure};
-use permissions::private_output;
 use rustix::fs::{self as unix, Access, AtFlags, OFlags, RenameFlags, XattrFlags};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,6 +16,46 @@ const ATTRIBUTE: &str = "com.tanaka-takuto.alloc-tilt.cli-v1";
 const EXECUTABLE: &str = "Alloc Tilt.app/Contents/MacOS/alloc-tilt";
 const STARTUP: [&str; 4] = [".zshenv", ".zprofile", ".zshrc", ".zlogin"];
 const LIMIT: u64 = 1024 * 1024;
+
+fn private_output(file: &File) -> Result<()> {
+    permissions::private_output(file).map_err(|_|anyhow::anyhow!(
+        "ホーム内の CLI 設定を保護できません。アクセス権と拡張アクセス権（ACL）を確認してください"
+    ))
+}
+
+// Only for the descriptor we just created with O_EXCL. Never change the
+// permissions of existing settings, the home directory, or a reopened path.
+fn check_new_file(file: &File) -> Result<()> {
+    let Err(problem) = private_output(file) else {
+        return Ok(());
+    };
+    file.set_permissions(fs::Permissions::from_mode(0o000))?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::c_void, os::fd::AsRawFd};
+        unsafe extern "C" {
+            fn acl_init(count: i32) -> *mut c_void;
+            fn acl_set_fd_np(fd: i32, acl: *mut c_void, kind: i32) -> i32;
+            fn acl_free(acl: *mut c_void) -> i32;
+        }
+        const ACL_TYPE_EXTENDED: i32 = 0x100;
+        // SAFETY: acl_init allocates an empty ACL. Keep it and the owned
+        // descriptor alive through acl_set_fd_np and release it exactly once.
+        let empty = unsafe { acl_init(0) };
+        if empty.is_null() {
+            return Err(std::io::Error::last_os_error()).context("新規設定の ACL を保護できません");
+        }
+        let result = unsafe { acl_set_fd_np(file.as_raw_fd(), empty, ACL_TYPE_EXTENDED) };
+        let error = std::io::Error::last_os_error();
+        unsafe {
+            acl_free(empty);
+        }
+        if result != 0 {
+            return Err(error).context("新規設定の ACL を保護できません");
+        }
+    }
+    Err(problem)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Owned {
@@ -235,7 +274,7 @@ impl Environment {
                 }
                 Err(_) => {
                     problem = Some(format!(
-                        "~/{name} はリンクまたは読み取れない設定です。内容と権限を確認してください"
+                        "~/{name} の安全を確認できません。リンク、読み取り権限、拡張アクセス権（ACL）を確認してください"
                     ))
                 }
             }
@@ -406,17 +445,17 @@ impl Plan {
         };
         // After creation, only touch the original descriptor. A concurrent
         // editor's save (including a copy with our xattr) must stay in place.
+        // The parent's inheritance rules can change after the probe.
+        check_new_file(&file)?;
         let contents = script(&self.directory);
         let stamp = stamp(&file, self.name, &contents)?;
-        // The parent's inheritance rules can change after the probe.
-        private_output(&file)?;
         file.write_all(&contents)?;
         // Darwin requires owner write permission for fsetxattr. Keep the
         // script unreadable until both data and ownership have been synced.
         file.set_permissions(fs::Permissions::from_mode(0o200))?;
         unix::fsetxattr(&file, ATTRIBUTE, &stamp, XattrFlags::CREATE)?;
         file.sync_all()?;
-        private_output(&file)?;
+        check_new_file(&file)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         on_publish(&dest, true);
         let expected = Owned {

@@ -31,7 +31,7 @@ fn isolated_settings() {
     assert_eq!(env::home_dir().unwrap(), root);
     let plan = cli_install::inspect().unwrap();
     match action.as_str() {
-        "acl" | "late-acl" => {
+        "acl" | "late-acl" | "repair-acl" => {
             let grant = || {
                 let user = Command::new("/usr/bin/id").arg("-un").output().unwrap();
                 let name = String::from_utf8(user.stdout).unwrap();
@@ -53,7 +53,7 @@ fn isolated_settings() {
             }
             let error = plan
                 .change(false, |_, after| {
-                    if action == "late-acl" && !after {
+                    if action != "acl" && !after {
                         grant();
                     }
                 })
@@ -64,6 +64,18 @@ fn isolated_settings() {
                 assert!(!file.exists());
             } else {
                 assert_eq!(file.metadata().unwrap().len(), 0);
+                assert_eq!(
+                    fs::File::open(&file).unwrap_err().kind(),
+                    std::io::ErrorKind::PermissionDenied
+                );
+                assert_eq!(
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&file)
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::PermissionDenied
+                );
             }
         }
         "short-write" => {
@@ -224,15 +236,23 @@ fn settings(home: &Path, action: &str) {
 
 #[test]
 fn inherited_acl_blocks_writes_before_and_after_the_probe() {
-    for action in ["acl", "late-acl"] {
+    for action in ["acl", "late-acl", "repair-acl"] {
         for name in [".zshrc", ".zlogin"] {
             let temp = fixture();
             let home = home(temp.path());
             if name == ".zlogin" {
                 fs::write(home.join(".zshrc"), "# existing").unwrap();
             }
-            settings(&home, action);
-            shell(&home, "! whence alloc-tilt");
+            let dir = if action == "repair-acl" {
+                settings(&home, "install");
+                let moved = home.with_file_name("Moved User");
+                fs::rename(home, &moved).unwrap();
+                moved
+            } else {
+                home
+            };
+            settings(&dir, action);
+            shell(&dir, "! whence alloc-tilt");
         }
     }
 }
