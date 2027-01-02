@@ -78,7 +78,6 @@ struct Session {
     ring_asset: Option<usize>,
     hover_point: Option<usize>,
     saved_revision: Option<usize>,
-    reduce_motion: bool,
     navigation_focus: Option<gpui::FocusHandle>,
 }
 fn stack() -> Div {
@@ -319,7 +318,6 @@ impl Dashboard {
         self.form = Form::new(self.history.last().map(|e| &e.snapshot.input), cx);
         self.state = Session {
             batches,
-            reduce_motion: self.state.reduce_motion,
             manual: self.state.manual.take(),
             review: self.state.review.take(),
             path: store.path().to_owned(),
@@ -513,7 +511,6 @@ impl Dashboard {
     fn slider(&self, n: usize, cx: &mut Context<Self>) -> Div {
         use gpui::{MouseButton, MouseMoveEvent};
         let selected = self.form.assets[n].sensitivity;
-        let reduce = self.state.reduce_motion;
         let track = div()
             .flex()
             .w_full()
@@ -584,7 +581,7 @@ impl Dashboard {
                                     .bg(rgb(if active { 0x087467 } else { 0x789696 }))
                                     .with_spring(
                                         ("knob", n * 5 + (step * 2.) as usize),
-                                        graphs::spring(if active { 18. } else { 9. }, reduce),
+                                        graphs::spring(if active { 18. } else { 9. }),
                                         |d, v| d.size(px(v.clamp(8., 19.))),
                                     ),
                             )
@@ -712,10 +709,7 @@ impl Dashboard {
                                         .debug_selector(move || format!("動的配分 {n}"))
                                         .with_spring(
                                             ("target-ratio", n),
-                                            graphs::spring(
-                                                row.target_bp as f32 / FULL as f32,
-                                                self.state.reduce_motion,
-                                            ),
+                                            graphs::spring(row.target_bp as f32 / FULL as f32),
                                             |d, f| d.w(relative(f.clamp(0., 1.))),
                                         ),
                                 ),
@@ -2087,23 +2081,6 @@ impl Render for Dashboard {
                         },
                     )
                     .px_2(),
-                )
-                .child(
-                    div()
-                        .id("motion")
-                        .cursor_pointer()
-                        .rounded_md()
-                        .p_2()
-                        .hover(|d| d.bg(rgb(0xd4e7e6)))
-                        .child(muted(if self.state.reduce_motion || cx.reduce_motion() {
-                            "⌘. 動きの抑制 ON"
-                        } else {
-                            "⌘. 動きを抑える"
-                        }))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.state.reduce_motion = !s.state.reduce_motion;
-                            cx.notify()
-                        })),
                 );
         }
         if shortcuts && active == 1 {
@@ -2146,7 +2123,6 @@ impl Render for Dashboard {
                     "2" => 1,
                     "3" => 2,
                     "g" if active==1=>{w.focus(s.state.plot.focus.as_ref().unwrap(),cx);s.state.plot.reveal(&s.form.scroll,w);cx.notify();cx.stop_propagation();return;},
-                    "." if active!=3 => {s.state.reduce_motion = !s.state.reduce_motion;cx.stop_propagation();cx.notify();return;} ,
                     "/" if active!=3 => { s.state.show_names = !s.state.show_names; s.state.reveal_on_entry=true; cx.stop_propagation(); cx.notify(); return; },
                     _ => return,
                 };

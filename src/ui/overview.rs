@@ -457,9 +457,14 @@ fn trend_keeps_missing_valuations_and_excludes_settings(cx: &mut gpui::TestAppCo
         assert!(s.state.show_names);
         assert!(s.state.dashboard_scroll.offset().y < px(0.));
     });
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_keystrokes("cmd-.");
     cx.run_until_parked();
-    view.read_with(cx, |s, _| assert!(s.state.reduce_motion));
+    view.read_with(cx, |s, cx| {
+        assert!(cx.reduce_motion());
+        assert!(s.state.show_names);
+        assert!(matches!(s.page, Page::Start));
+    });
     for k in ["tab", "tab", "tab", "tab", "tab", "tab", "enter"] {
         if k == "enter" {
             let button = cx.debug_bounds("リバランスへ →").unwrap();
