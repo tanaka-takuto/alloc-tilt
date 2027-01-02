@@ -670,6 +670,32 @@ fn allocation_then_prices_preserve_old_records() {
 }
 
 #[test]
+fn malformed_decisions_block_append() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let mut i = weighted_sample();
+    for asset in &mut i.plan.assets {
+        asset.tolerance_bp = Some(FULL);
+    }
+    let entry = store.save(None, i.clone()).unwrap();
+    let path = tmp.path().join("000000000001.json");
+    for field in [
+        "/snapshot/report/rebalance",
+        "/snapshot/report/rows/1/tolerance/reason",
+    ] {
+        let mut data = serde_json::json!(entry);
+        *data.pointer_mut(field).unwrap() = serde_json::json!({"within":null});
+        std::fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(store.load().is_err());
+        assert!(store.save(Some(&entry), i.clone()).is_err());
+        assert_eq!(store.names().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn schedule_history_replays_with_and_without_balances() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Directory(
@@ -706,7 +732,17 @@ fn schedule_history_replays_with_and_without_balances() {
         current.snapshot.report.as_ref().unwrap().rows[0].base_bp,
         3000
     );
-    assert_eq!(store.load().unwrap(), [old, saved, current]);
+    let mut plan = current.snapshot.input.clone();
+    plan.plan.assets[0].tolerance_bp = Some(200);
+    let next = store.save(Some(&current), plan).unwrap();
+    assert_eq!(next.snapshot.version, 7);
+    assert!(next.snapshot.report.as_ref().unwrap().rebalance.is_some());
+    assert!(
+        !serde_json::to_string(&current)
+            .unwrap()
+            .contains("tolerance")
+    );
+    assert_eq!(store.load().unwrap(), [old, saved, current, next]);
 }
 
 #[test]

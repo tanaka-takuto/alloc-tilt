@@ -3,7 +3,7 @@ use num_bigint::BigUint;
 use num_traits::Zero;
 
 impl Asset {
-    fn ceiling(&self, total: u64) -> u64 {
+    pub(super) fn ceiling(&self, total: u64) -> u64 {
         (total as u128 * self.cap_bp as u128 / FULL as u128) as u64
     }
 }
@@ -12,7 +12,7 @@ impl Plan {
         self.assets.iter().any(|a| a.minimum_yen > 0)
     }
     pub(crate) fn constraint_error(&self, total: u64) -> Option<String> {
-        if !self.has_minimum() && self.schedule.is_none() {
+        if !self.needs_bounds() {
             return None;
         }
         let minimum: u64 = self.assets.iter().map(|a| a.minimum_yen).sum();
@@ -56,24 +56,106 @@ pub(super) fn allocate(
     rows: &mut [Row],
     total: u64,
     shocks: &[Shock],
-) -> Result<(Vec<BigUint>, Vec<u64>)> {
-    let raw = weighted::raw_weights(input, rows, shocks)?;
-    let assets = &input.plan.assets;
-    let weights = solve(&raw, assets, rows, total, FULL as u128);
+) -> Result<(Vec<BigUint>, Vec<u64>, Option<Rebalance>)> {
+    let mut precision = BigUint::from(10u64).pow(80);
+    loop {
+        let raw = weighted::raw_weights_at(input, rows, shocks, &precision)?;
+        let result = allocate_at(&input.plan, rows, total, &raw.values);
+        if raw.count == 0 {
+            return Ok((result.weights, result.yen, result.decision));
+        }
+
+        // All exact root multipliers are >= 1. Truncation therefore leaves
+        // each family between its estimate and (1 + 1/precision) times it.
+        // The estimate and one vertex per family (increase by count/precision)
+        // enclose this entire box. Proportional roots move together, preserving
+        // exact ties. Only refine when a vertex changes a decision.
+        let mut probe = rows.to_vec();
+        let stable = (0..raw.count).all(|family| {
+            let vertex = raw
+                .values
+                .iter()
+                .zip(&raw.families)
+                .map(|(w, group)| {
+                    if *group == Some(family) {
+                        w * (&precision + raw.count)
+                    } else {
+                        w * &precision
+                    }
+                })
+                .collect::<Vec<_>>();
+            let other = allocate_at(&input.plan, &mut probe, total, &vertex);
+            result.same_cells(&other)
+                && rows
+                    .iter()
+                    .zip(&probe)
+                    .all(|(a, b)| a.tolerance == b.tolerance && a.cap_applied == b.cap_applied)
+        });
+        if stable {
+            return Ok((result.weights, result.yen, result.decision));
+        }
+        precision = &precision * &precision;
+    }
+}
+
+struct AllocationResult {
+    weights: Vec<BigUint>,
+    yen: Vec<u64>,
+    decision: Option<Rebalance>,
+    limits: Vec<(bool, bool)>,
+    before_adjustment: Option<Vec<u64>>,
+}
+impl AllocationResult {
+    // With the same binding limits, shares are linear fractions in the
+    // raw weights with one positive denominator. Band tests and largest
+    // remainder outcomes are linear inequalities after clearing it. For a
+    // rounded vector y, residuals x-y differ by at most one, with ties
+    // resolved by registration order. Each such region is convex.
+    fn same_cells(&self, other: &Self) -> bool {
+        self.limits == other.limits
+            && self.yen == other.yen
+            && self.before_adjustment == other.before_adjustment
+            && [FULL, 10_000_000].iter().all(|&units| {
+                inverse::shares(units, &self.weights) == inverse::shares(units, &other.weights)
+            })
+    }
+}
+
+fn allocate_at(plan: &Plan, rows: &mut [Row], total: u64, raw: &[BigUint]) -> AllocationResult {
+    let mut limits = Vec::new();
+    let mut before_adjustment = None;
+    for row in rows.iter_mut() {
+        row.yen_adjustment = None;
+    }
+    let assets = &plan.assets;
+    let weights = solve(raw, assets, rows, total, FULL as u128, &mut limits);
     let mut yen = inverse::shares(total, &weights);
     // Keep fractional caps for the chart and ratios. Only resolve with whole
     // yen ceilings if largest-remainder rounding would breach a cap.
     if yen.iter().zip(assets).any(|(&v, a)| v > a.ceiling(total)) {
         let mut rounded_rows = rows.to_vec();
-        let adjusted = inverse::shares(total, &solve(&raw, assets, &mut rounded_rows, total, 1));
+        let adjusted = inverse::shares(
+            total,
+            &solve(raw, assets, &mut rounded_rows, total, 1, &mut limits),
+        );
         for ((row, old), new) in rows.iter_mut().zip(&yen).zip(&adjusted) {
             if old != new {
                 row.yen_adjustment = Some(*new as i64 - *old as i64);
             }
         }
+        before_adjustment = Some(yen);
         yen = adjusted;
     }
-    Ok((weights, yen))
+    let decision = plan
+        .has_tolerance()
+        .then(|| tolerance::judge(plan, rows, &weights, &yen, total));
+    AllocationResult {
+        weights,
+        yen,
+        decision,
+        limits,
+        before_adjustment,
+    }
 }
 fn solve(
     raw: &[BigUint],
@@ -81,6 +163,7 @@ fn solve(
     rows: &mut [Row],
     total: u64,
     scale: u128,
+    limits: &mut Vec<(bool, bool)>,
 ) -> Vec<BigUint> {
     let upper = |a: &Asset| total as u128 * a.cap_bp as u128 * scale / FULL as u128;
     let lower = |a: &Asset| a.minimum_yen as u128 * scale;
@@ -97,6 +180,10 @@ fn solve(
             .filter_map(|(w, f)| f.is_none().then_some(w))
             .sum();
         if sum.is_zero() || free == 0 {
+            limits.extend(assets.iter().zip(&fixed).map(|(a, v)| {
+                let val = v.unwrap_or(lower(a));
+                (val == lower(a), val == upper(a))
+            }));
             return assets
                 .iter()
                 .zip(fixed)
@@ -124,6 +211,12 @@ fn solve(
         }
         match result.iter().sum::<BigUint>().cmp(&(&sum * total)) {
             std::cmp::Ordering::Equal => {
+                limits.extend(
+                    assets
+                        .iter()
+                        .zip(&result)
+                        .map(|(a, v)| (*v == &sum * lower(a), *v == &sum * upper(a))),
+                );
                 for n in above {
                     rows[n].cap_applied = Some(true)
                 }
