@@ -234,6 +234,12 @@ impl Directory {
             checksum: digest(&snapshot)?,
             snapshot,
         };
+        if entry.snapshot.input.has_undated_peak()
+            && !history.iter().any(|e| e.snapshot.input.has_undated_peak())
+        {
+            self.backup_before_undated_peak(&history, &batches, &read)
+                .context("保存前の履歴をコピーできないため、保存を中止しました")?;
+        }
         self.append(
             &read,
             &format!("{:012}.json", entry.snapshot.revision),
@@ -316,6 +322,15 @@ impl Directory {
 }
 
 impl Input {
+    pub fn has_undated_peak(&self) -> bool {
+        self.data.positions.iter().any(|p| {
+            p.quote
+                .as_ref()
+                .and_then(|q| q.peak.as_ref())
+                .is_some_and(|peak| peak.date.is_empty())
+        })
+    }
+
     pub fn check_backfill_date(&self, batches: &[Batch]) -> Result<()> {
         ensure!(
             self.data.missing()

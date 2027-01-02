@@ -310,7 +310,12 @@ fn add_by_keyboard(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("テスト商品");
     cx.run_until_parked();
     view.read_with(cx, |s, cx| {
-        assert_eq!(s.form.products[0].text(0, cx), "テスト商品")
+        let row = &s.form.products[0];
+        assert_eq!(row.text(0, cx), "テスト商品");
+        assert_eq!(row.text(1, cx), "");
+        assert_eq!(s.form.draft_total(cx), None);
+        assert_eq!(s.holding_sum(row.selected.unwrap(), cx), None);
+        assert!(s.product_error(0, cx).is_some());
     });
 }
 

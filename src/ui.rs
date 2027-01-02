@@ -859,9 +859,7 @@ impl Dashboard {
             line()
                 .justify_between()
                 .child(muted("現金と商品の合計"))
-                .child(title(
-                    total.map(money).unwrap_or_else(|| "金額を確認".into()),
-                )),
+                .child(title(total.map(money).unwrap_or_else(|| "入力中".into()))),
         );
         if let Some(total) = total.filter(|t| {
             *t > 0
@@ -871,8 +869,6 @@ impl Dashboard {
                     == Some(*t)
         }) {
             panel = panel.child(graphs::composition(&items, total, false, &self.state, cx));
-        } else {
-            panel = panel.child(muted("合計が正のときに内訳を表示します"));
         }
         let mut list = line()
             .gap_2()
@@ -1704,13 +1700,48 @@ impl Render for Dashboard {
             Page::Unavailable => 7,
             Page::Crash(_) => 8,
         };
+        let shortcuts = matches!(
+            self.page,
+            Page::Start | Page::Edit | Page::Holdings | Page::Rebalance
+        ) && !self.state.read_failed
+            && !self.state.discard;
+        let scroll_page = matches!(active, 0 | 3);
         let mut nav = line().child(
             title(if active == 1 {
                 "配分設定"
             } else {
                 LABELS[active]
             })
-            .when(editing, |t| t.min_w(px(140.)).flex_shrink_0()),
+            .when(editing, |t| t.min_w(px(140.)).flex_shrink_0())
+            .id("page-title")
+            .when(shortcuts, |d| {
+                let mut hints = Vec::new();
+                if active != 3 {
+                    hints.push(if self.state.show_names {
+                        "⌘/ 詳細を閉じる"
+                    } else {
+                        "⌘/ 名前と説明"
+                    });
+                }
+                hints.push(
+                    if scroll_page
+                        || self
+                            .state
+                            .plot
+                            .focus
+                            .as_ref()
+                            .is_some_and(|f| f.is_focused(window))
+                    {
+                        "PgUp / PgDn　画面"
+                    } else {
+                        "PgUp / PgDn　内訳"
+                    },
+                );
+                if active == 1 {
+                    hints.push("⌘G 基本配分グラフ");
+                }
+                d.tooltip(overview::tip(hints.join("\n")))
+            }),
         );
         if let Some(revision) = self.state.saved_revision
             && active == 0
@@ -1978,8 +2009,8 @@ impl Render for Dashboard {
                 (
                     2,
                     stack()
-                        .when(i.data.positions.iter().any(|p|p.quote.as_ref().and_then(|q|q.peak.as_ref()).is_some_and(|p|p.date.is_empty())),|d|
-                            d.child(div().p_2().bg(rgb(0xffe9dc)).child("最高値の日付が空欄です。保存すると旧版では過去の履歴も開けなくなります。")))
+                        .when(i.has_undated_peak() && !self.history.iter().any(|e| e.snapshot.input.has_undated_peak()), |d|
+                            d.child(div().p_2().bg(rgb(0xffe9dc)).child("最高値の日付が空欄です。保存すると旧版では履歴を開けません。保存前の履歴を履歴フォルダ内の .before-undated-peak-… に自動でコピーします。")))
                         .children(
                             self.peak_updates(cx)
                                 .into_iter()
@@ -2025,12 +2056,6 @@ impl Render for Dashboard {
                 self.history_view(cx)
             }
         };
-        let shortcuts = matches!(
-            self.page,
-            Page::Start | Page::Edit | Page::Holdings | Page::Rebalance
-        ) && !self.state.read_failed
-            && !self.state.discard;
-        let scroll_page = matches!(active, 0 | 3);
         let focus_navigation = matches!(self.page, Page::Preview(..))
             || shortcuts && (scroll_page || active == 2 && !self.has_assets(cx));
         // The previous frame may still include the editor's focused input.
@@ -2103,39 +2128,6 @@ impl Render for Dashboard {
                             .on_click(cx.listener(move |s, _, w, cx| s.select_page(n, w, cx))),
                     );
             }
-        }
-        if shortcuts && active == 3 {
-            side = side.child(muted("PgUp / PgDn　画面").p_2());
-        } else if shortcuts {
-            side = side
-                .child(
-                    muted(if self.state.show_names {
-                        "⌘/ 詳細を閉じる"
-                    } else {
-                        "⌘/ 名前と説明"
-                    })
-                    .p_2(),
-                )
-                .child(
-                    muted(
-                        if active == 0
-                            || self
-                                .state
-                                .plot
-                                .focus
-                                .as_ref()
-                                .is_some_and(|f| f.is_focused(window))
-                        {
-                            "PgUp / PgDn　画面"
-                        } else {
-                            "PgUp / PgDn　内訳"
-                        },
-                    )
-                    .px_2(),
-                );
-        }
-        if shortcuts && active == 1 {
-            side = side.child(muted("⌘G 基本配分グラフ").p_2());
         }
         div()
             .size_full()
