@@ -39,3 +39,5 @@ jobs:
       contents: write
       pull-requests: read
     uses: ./.github/workflows/release.yml
+    secrets:
+      SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
