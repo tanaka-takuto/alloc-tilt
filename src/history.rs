@@ -67,7 +67,8 @@ fn reject_acl(_: &File) -> Result<()> {
     Ok(())
 }
 
-fn private_output(file: &File) -> Result<()> {
+/// Check mode and inherited ACLs before writing history or shell settings.
+pub fn private_output(file: &File) -> Result<()> {
     ensure!(
         file.metadata()?.mode() & 0o077 == 0,
         "所有者以外にアクセス権のある保存先は使えません"

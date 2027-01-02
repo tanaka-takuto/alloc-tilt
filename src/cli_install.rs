@@ -80,6 +80,7 @@ fn read_profile(path: &Path, name: &'static str) -> Result<(Vec<u8>, Option<Owne
         && unix::fgetxattr(&file, ATTRIBUTE, &mut tag[..]).ok() == Some(tag.len())
         && stamp(&file, name, &bytes)? == tag
     {
+        alloc_tilt::private_output(&file)?;
         Some(Owned {
             name,
             contents: bytes.clone(),
@@ -301,6 +302,14 @@ impl Plan {
         if !remove && self.configured() {
             return Ok(None);
         }
+        if !remove {
+            // Probe in the same parent as the startup file. A file-only ACL
+            // may not be inherited in the same way inside a subdirectory.
+            let probe = tempfile::tempfile_in(&self.home)?;
+            alloc_tilt::private_output(&probe)?;
+            unix::fsetxattr(&probe, ATTRIBUTE, &[0; 32], XattrFlags::CREATE)
+                .context("ホームで拡張属性を保存できません")?;
+        }
 
         // Never recursively clean a staging directory. It may contain a file
         // moved by another editor, including writes through a still-open fd.
@@ -350,12 +359,7 @@ impl Plan {
         let move_exclusive = |from: &Path, to: &Path| {
             unix::renameat_with(unix::CWD, from, unix::CWD, to, RenameFlags::NOREPLACE)
         };
-        if !remove {
-            // Detect unsupported filesystems before touching startup files.
-            let probe = tempfile::tempfile_in(stage)?;
-            unix::fsetxattr(&probe, ATTRIBUTE, &[0; 32], XattrFlags::CREATE)
-                .context("ホームで拡張属性を保存できません")?;
-        }
+        alloc_tilt::private_output(&File::open(stage)?)?;
         if self.managed() {
             move_exclusive(&dest, &old)?;
         }
@@ -401,12 +405,15 @@ impl Plan {
         // editor's save (including a copy with our xattr) must stay in place.
         let contents = script(&self.directory);
         let stamp = stamp(&file, self.name, &contents)?;
+        // The parent's inheritance rules can change after the probe.
+        alloc_tilt::private_output(&file)?;
         file.write_all(&contents)?;
         // Darwin requires owner write permission for fsetxattr. Keep the
         // script unreadable until both data and ownership have been synced.
         file.set_permissions(fs::Permissions::from_mode(0o200))?;
         unix::fsetxattr(&file, ATTRIBUTE, &stamp, XattrFlags::CREATE)?;
         file.sync_all()?;
+        alloc_tilt::private_output(&file)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         on_publish(&dest, true);
         let expected = Owned {

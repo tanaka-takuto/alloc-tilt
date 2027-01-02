@@ -31,6 +31,41 @@ fn isolated_settings() {
     assert_eq!(env::home_dir().unwrap(), root);
     let plan = cli_install::inspect().unwrap();
     match action.as_str() {
+        "acl" | "late-acl" => {
+            let grant = || {
+                let user = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+                let name = String::from_utf8(user.stdout).unwrap();
+                assert!(
+                    Command::new("/bin/chmod")
+                        .arg("+a")
+                        .arg(format!(
+                            "user:{} allow read,write,file_inherit",
+                            name.trim()
+                        ))
+                        .arg(&root)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            if action == "acl" {
+                grant();
+            }
+            let error = plan
+                .change(false, |_, after| {
+                    if action == "late-acl" && !after {
+                        grant();
+                    }
+                })
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("ACL"), "{error:#}");
+            let file = root.join(plan.name);
+            if action == "acl" {
+                assert!(!file.exists());
+            } else {
+                assert_eq!(file.metadata().unwrap().len(), 0);
+            }
+        }
         "short-write" => {
             plan.apply(false).unwrap_err();
             let meta = root.join(plan.name).metadata().unwrap();
@@ -185,6 +220,21 @@ fn settings(home: &Path, action: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn inherited_acl_blocks_writes_before_and_after_the_probe() {
+    for action in ["acl", "late-acl"] {
+        for name in [".zshrc", ".zlogin"] {
+            let temp = fixture();
+            let home = home(temp.path());
+            if name == ".zlogin" {
+                fs::write(home.join(".zshrc"), "# existing").unwrap();
+            }
+            settings(&home, action);
+            shell(&home, "! whence alloc-tilt");
+        }
+    }
 }
 
 #[test]
