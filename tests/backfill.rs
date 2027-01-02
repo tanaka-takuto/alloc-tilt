@@ -1,0 +1,118 @@
+use alloc_tilt::*;
+use serde_json::Value;
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+
+#[test]
+fn spreadsheet() {
+    let p = preview_csv(
+        "\u{feff}日付,株,円\r\n2020/2/29,\"¥1,234\",0\r\n2019-02-28,,100",
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert!(p.errors.is_empty());
+    assert_eq!(p.days[0].total(), None);
+    assert_eq!(p.days[1].total(), Some(1234));
+    assert_eq!(p.days[1].values[1].yen, Some(0));
+    for row in [
+        "2021/2/29,0,0",
+        "2020/2/29,1",
+        "2020/2/29,0,-1",
+        "2020/2/29,0,1.1",
+        "2020/2/29,,",
+        "2020/2/29,\"12,34\",0",
+        "2020/2/29,\"1,0",
+        "2020/2/29,1,9000000000000000",
+        "2020/2/29,1,1\n2020-02-29,1,1",
+        "9999-12-31,1,1",
+    ] {
+        assert!(
+            !preview_csv(&format!("日付,株,円\n{row}"), &[], &[])
+                .unwrap()
+                .errors
+                .is_empty(),
+            "{row}"
+        );
+    }
+    assert!(preview_csv("日付,A,Ａ\n2020/2/29,1,2", &[], &[]).is_err());
+}
+
+#[test]
+fn invalid_rows_and_reserved_headers() {
+    for name in ["合計（円）", "総資産額", "総合計", "Total (JPY)"] {
+        let csv = format!("日付,株式,現金,{name}\n2024/1/1,100,200,300");
+        let p = preview_csv(&csv, &[], &[]).unwrap();
+        assert!(!p.errors.is_empty() && p.days.is_empty());
+    }
+    let p = preview_csv(
+        "日付,資産名,評価額,商品名\n2002/1/1,株式,100,投信A\n2002/1/1,現金,200",
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert!(!p.errors.is_empty() && p.days.is_empty());
+    for name in ["日付", "評価日", "Ｄａｔｅ"] {
+        assert!(
+            preview_csv(
+                &format!("日付,{name},現金\n2024/1/1,20240101,100"),
+                &[],
+                &[]
+            )
+            .is_err()
+        );
+    }
+    for csv in [
+        "日付,株式,現金,債券\n2024/1/1,700,x,300",
+        "日付,株式,現金,合計\n2024/1/1,700,300,1000",
+    ] {
+        let p = preview_csv(csv, &[], &[]).unwrap();
+        assert!(!p.errors.is_empty() && p.days.is_empty());
+    }
+}
+
+#[test]
+fn atomic_import() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str], input: &str, ok: bool| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+            .env("HOME", home.path())
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(o.status.success(), ok, "{o:?}");
+        serde_json::from_slice::<Value>(if ok { &o.stdout } else { &o.stderr }).unwrap()
+    };
+    let csv = "日付,資産名,評価額,商品名\n2020/1/1,株,0,\"A,B\"\n2020/1/1,円,10,\n2010/1/1,円,0,";
+    let p = run(&["backfill"], csv, true);
+    let token = p["confirmation"].as_str().unwrap();
+    run(&["backfill", token], &csv.replace("10,", "20,"), false);
+    run(
+        &["backfill", token],
+        &format!("{csv}\n2001/2/3,円,x,"),
+        false,
+    );
+    assert_eq!(run(&["history"], "", true), serde_json::json!([]));
+    run(&["backfill", token], csv, true);
+    run(&["backfill", token], csv, false);
+    assert!(run(&["backfill"], csv, true)["confirmation"].is_null());
+    let rows = run(&["history"], "", true);
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(rows[0]["total"].is_null());
+    assert_eq!(rows[0]["values"][0]["yen"], 0);
+    assert_eq!(rows[1]["values"][0]["product"], "A,B");
+    assert_eq!(rows[1]["total"], 10);
+    run(&["show"], "", false);
+}
