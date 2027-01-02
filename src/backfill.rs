@@ -73,32 +73,53 @@ fn date(text: &str) -> Result<String> {
 fn aggregate(asset: &str) -> bool {
     let normalized = asset
         .to_ascii_lowercase()
-        .split_whitespace()
+        .split(|c: char| c.is_whitespace() || matches!(c, '_' | '-'))
         .collect::<String>();
-    let name = ["(円)", "[円]", "(jpy)", "[jpy]", "円"]
+    // NFKC already folded full-width parentheses, latin text and yen signs.
+    // Ignore trailing annotations on aggregate labels (units, tax basis, etc.).
+    let mut name = normalized.as_str();
+    for (open, close) in [('(', ')'), ('[', ']'), ('【', '】')] {
+        if let Some((label, _)) = name.strip_suffix(close).and_then(|s| s.rsplit_once(open)) {
+            name = label;
+            break;
+        }
+    }
+    let name = ["日本円", "千円", "万円", "円", "¥", "jpy", "yen"]
         .iter()
-        .find_map(|suffix| normalized.strip_suffix(suffix))
-        .unwrap_or(&normalized);
+        .find_map(|unit| name.strip_suffix(unit))
+        .unwrap_or(name);
+    let name = name.trim_end_matches(':');
+    if ["合計", "総計", "小計"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+    {
+        return true;
+    }
     matches!(
         name,
-        "合計"
-            | "総合計"
-            | "総額"
+        "総額"
             | "総資産"
             | "総資産額"
-            | "総資産合計"
+            | "総評価額"
+            | "総資産評価額"
+            | "資産評価総額"
+            | "評価総額"
+            | "評価額計"
+            | "資産計"
+            | "資産額計"
             | "資産総額"
             | "合計金額"
             | "合計額"
-            | "資産額合計"
-            | "評価額総計"
-            | "総計"
-            | "資産合計"
-            | "評価額合計"
-            | "小計"
+            | "合計評価額"
+            | "合計資産額"
+            | "合計資産"
+            | "合計残高"
+            | "計"
             | "total"
             | "totalassets"
             | "totalvalue"
+            | "totalamount"
+            | "portfoliovalue"
             | "subtotal"
             | "grandtotal"
     )

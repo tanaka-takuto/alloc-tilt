@@ -51,6 +51,16 @@ fn invalid_rows_and_reserved_headers() {
         "資産総額（円）",
         "合計金額",
         "Total Assets",
+        "総評価額",
+        "合計（￥）",
+        "資産合計【円】",
+        "株式合計（円）",
+        "評価額計",
+        "総資産評価額",
+        "合計（単位：円）",
+        "Total Value [¥]",
+        "Total (yen)",
+        "total_assets",
     ] {
         let csv = format!("日付,株式,現金,{name}\n2024/1/1,100,200,300");
         let p = preview_csv(&csv, &[], &[]).unwrap();
@@ -59,6 +69,14 @@ fn invalid_rows_and_reserved_headers() {
         let p = preview_csv(&csv, &[], &[]).unwrap();
         assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
     }
+    let p = preview_csv(
+        "日付,円,Total Return,純金（円）,住宅積立計画\n2024/1/1,1,2,3,4",
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert!(p.errors.is_empty());
+    assert_eq!(p.days[0].total(), Some(10));
     let p = preview_csv(
         "日付,資産名,評価額,商品名\n2002/1/1,株式,100,投信A\n2002/1/1,現金,200",
         &[],
