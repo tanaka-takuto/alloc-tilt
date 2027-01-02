@@ -312,7 +312,30 @@ fn institution_count(name: &str) -> bool {
 struct ComponentGroup<'a> {
     asset: &'a str,
     members: Vec<&'a str>,
-    ambiguous: bool,
+    exact: bool,
+}
+
+impl ComponentGroup<'_> {
+    fn overlaps(&self, amounts: &HashMap<&str, u64>) -> bool {
+        let Some(&value) = amounts.get(self.asset) else {
+            return false;
+        };
+        let mut min = u64::MAX;
+        let mut second = u64::MAX;
+        let mut sum = 0;
+        for n in self.members.iter().filter_map(|m| amounts.get(m).copied()) {
+            sum += n;
+            second = second.min(n.max(min));
+            min = min.min(n);
+        }
+        // A named list can include an account abbreviation, an index or a
+        // currency also used as a column. Only flag a possible subtotal if
+        // at least two balances fit, and never exceed their combined value.
+        value > 0
+            && second != u64::MAX
+            && value <= sum
+            && (value == sum || (!self.exact && value >= min + second))
+    }
 }
 
 fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
@@ -326,6 +349,20 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
     let mut groups = vec![];
     let mut aliases = BTreeMap::new();
     for (j, key) in keys.iter().enumerate() {
+        for part in key.split(['(', ')', '[', ']', '【', '】', '「', '」', '《', '》', '・'])
+        {
+            let owner = part
+                .trim()
+                .split_once("口座")
+                .map_or(part.trim(), |(s, _)| s);
+            if let Some(stem) = owner
+                .strip_suffix("銀行")
+                .or_else(|| owner.strip_suffix("証券"))
+                && !stem.is_empty()
+            {
+                aliases.entry(stem).or_insert_with(Vec::new).push(j);
+            }
+        }
         let base = key
             .split(['(', '[', '【', '「', '《'])
             .next()
@@ -376,7 +413,7 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
         {
             groups.push(ComponentGroup {
                 asset,
-                ambiguous: false,
+                exact: true,
                 members: assets
                     .iter()
                     .enumerate()
@@ -386,53 +423,36 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
             });
         }
         let mut all = vec![];
-        let mut listed = vec![];
-        let mut ambiguous = false;
         let mut labels = HashSet::new();
         for part in note.split(['(', '[', '【', '「', '《']) {
-            let annotation = part
-                .trim()
-                .trim_end_matches([')', ']', '】', '」', '》'])
-                .trim();
-            let metadata = account_metadata(annotation);
-            let mut part_labels = HashSet::new();
-            let mut part_ambiguous = false;
-            let mut members = vec![];
             let mut rest = part;
             while !rest.is_empty() {
-                if let Some((alias, accounts)) = aliases.iter().find(|(s, _)| {
-                    rest.strip_prefix(s).is_some_and(|after| {
-                        !after.starts_with(char::is_alphanumeric)
-                            || after.starts_with(['と', 'を', 'や'])
-                            || [
-                                "及び",
-                                "および",
-                                "ならびに",
-                                "並びに",
-                                "銀行口座",
-                                "証券口座",
-                                "口座",
-                                "銀行",
-                                "証券",
-                            ]
-                            .iter()
-                            .any(|suffix| after.starts_with(suffix))
-                    })
+                if let Some((alias, accounts)) = aliases.iter().find(|(s, owners)| {
+                    owners.iter().any(|&owner| owner != i)
+                        && rest.strip_prefix(s).is_some_and(|after| {
+                            !after.starts_with(char::is_alphanumeric)
+                                || after.starts_with(['と', 'を', 'や'])
+                                || [
+                                    "及び",
+                                    "および",
+                                    "ならびに",
+                                    "並びに",
+                                    "銀行口座",
+                                    "証券口座",
+                                    "口座",
+                                    "銀行",
+                                    "証券",
+                                ]
+                                .iter()
+                                .any(|suffix| after.starts_with(suffix))
+                        })
                 }) {
                     // Count distinct aliases, not the accounts behind one
                     // ticker. A single SPY annotation can identify a fund.
-                    let is_note = metadata || account_metadata(alias);
-                    if !is_note {
-                        labels.insert(*alias);
-                        part_labels.insert(*alias);
-                        part_ambiguous |= accounts.len() > 1;
-                    }
+                    labels.insert(*alias);
                     for &j in accounts {
-                        if i != j && !members.contains(&assets[j].as_str()) {
-                            members.push(assets[j].as_str());
-                            if !is_note && !listed.contains(&assets[j].as_str()) {
-                                listed.push(assets[j].as_str());
-                            }
+                        if i != j && !all.contains(&assets[j].as_str()) {
+                            all.push(assets[j].as_str());
                         }
                     }
                     rest = &rest[alias.len()..];
@@ -451,34 +471,13 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
                 };
                 rest = next;
             }
-            for &member in &members {
-                if !all.contains(&member) {
-                    all.push(member);
-                }
-            }
-            ambiguous |= part_ambiguous;
-            if members.len() >= 2 {
-                groups.push(ComponentGroup {
-                    asset,
-                    members,
-                    ambiguous: part_ambiguous && part_labels.len() >= 2,
-                });
-            }
         }
-        // A token like JPY may label either a currency column or the unit
-        // used to report the sum. Check both readings against the values.
-        for all in [listed, all] {
-            if all.len() >= 2
-                && groups
-                    .last()
-                    .is_none_or(|g| g.asset != asset || g.members != all)
-            {
-                groups.push(ComponentGroup {
-                    asset,
-                    members: all,
-                    ambiguous: ambiguous && labels.len() >= 2,
-                });
-            }
+        if labels.len() >= 2 && all.len() >= 2 {
+            groups.push(ComponentGroup {
+                asset,
+                members: all,
+                exact: false,
+            });
         }
     }
     groups
@@ -959,15 +958,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 .iter()
                 .filter_map(|v| Some((v.asset.as_str(), v.yen?)))
                 .collect();
-            if let Some(group) = groups.iter().find(|group| {
-                let Some(&value) = amounts.get(group.asset) else {
-                    return false;
-                };
-                let values = group.members.iter().filter_map(|m| amounts.get(m).copied());
-                value > 0
-                    && values.clone().nth(1).is_some()
-                    && (group.ambiguous || values.sum::<u64>() == value)
-            }) {
+            if let Some(group) = groups.iter().find(|group| group.overlaps(&amounts)) {
                 result.errors.push(format!(
                     "{}　{} に複数の明細名が含まれます。合計欄を除いてください",
                     day.date, group.asset

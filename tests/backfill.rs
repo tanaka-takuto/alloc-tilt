@@ -426,6 +426,8 @@ fn totals_match_named_components_on_the_same_day() {
         "日付,現金,株式,Total Stock Market ETF（ひとみ銀行口座）\n2024/1/1,100,200,300",
         "日付,現金,株式,Total Stock Market ETF（みなとみらい銀行口座）\n2024/1/1,100,200,300",
         "日付,NISA（国内株）,NISA（米国株）,Total Stock Market ETF（NISA）\n2024/1/1,100,490,10",
+        "日付,NISA（国内株）,NISA（米国株）,Total Stock Market ETF（NISA）\n2024/1/1,100,200,300",
+        "日付,SPY（口座1）,SPY（口座2）,Total Return (S&P 500) (SPY)\n2024/1/1,100,200,300",
         "日付,SPY（口座1）,SPY（口座2）,Total Return (S&P 500) (SPY)\n2024/1/1,100,490,10",
     ] {
         let p = preview_csv(csv, &[], &[]).unwrap();
@@ -485,6 +487,12 @@ fn currency_note_does_not_hide_a_subtotal() {
     for csv in [
         "日付,SPY,SPLG,JPY,Total U.S. Stock（SPY）（SPLG）（単位：JPY）\n2021/1/1,100,200,50,300",
         "日付,SPY（あおば銀行）,SPLG（みどり銀行）,Total_US_Stock（あおばとみどり銀行口座）\n2021/1/1,100,200,300",
+        "日付,SPY（あおば銀行）,SPLG（みどり銀行）,現金,Total_US_Stock（あおばとみどり銀行口座）\n2021/1/1,100,200,50,300",
+        "日付,SPY（NISA）,SPY（特定）,S&P500（NISA）,Total U.S. Stock（SPY・S&P500）（NISA）\n2021/1/1,100,200,50,150",
+        "日付,SPY（NISA）,SPY（特定口座）,S&P500,JPY,Total U.S. Stock（SPY・S&P500・JPY）\n2021/1/1,50,100,200,25,350",
+        "日付,SPY,S&P500,JPY,Total U.S. Stock（SPY・S&P500・JPY）\n2021/1/1,100,200,50,300",
+        "日付,SPY,SPLG,EUR,Total U.S. Stock（SPY・SPLG・EUR）\n2021/1/1,100,200,50,300",
+        "日付,SPY,SPLG,日本円,Total U.S. Stock（SPY・SPLG・日本円）\n2021/1/1,100,200,50,300",
         "日付,あおば証券・特定,ひかり証券・一般,現金,Total U.S. Stock（あおばとひかり証券口座）\n2021/1/1,100,200,50,300",
         "日付,SPY,SPLG,Total U.S. Stock (SPY / SPLG)\n2021/1/1,100,0,100",
         "日付,SPY,SPLG,Total U.S. Stock（SPYおよびSPLG）\n2021/1/1,100,200,300",
