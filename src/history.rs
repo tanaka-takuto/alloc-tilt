@@ -104,7 +104,7 @@ impl ReadSet {
     }
 }
 impl Directory {
-    fn base() -> Result<Self> {
+    fn base(create: bool) -> Result<Self> {
         let home = PathBuf::from(std::env::var_os("HOME").context("HOME が未設定です")?);
         ensure!(home.is_absolute(), "HOME は絶対パスで指定してください");
         let home = home.canonicalize()?;
@@ -112,7 +112,8 @@ impl Directory {
         let mut dir = File::open(&path)?;
         for name in ["Library", "Application Support", "Alloc Tilt"] {
             path.push(name);
-            if let Err(e) = mkdirat(&dir, name, Mode::RWXU)
+            if create
+                && let Err(e) = mkdirat(&dir, name, Mode::RWXU)
                 && e != rustix::io::Errno::EXIST
             {
                 return Err(e.into());

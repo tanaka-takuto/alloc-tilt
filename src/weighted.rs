@@ -122,6 +122,18 @@ impl Input {
         if total == 0 {
             return Some("総資産が0円です".into());
         }
+        if let Some(reason) = self.price_error(day) {
+            return Some(reason);
+        }
+        self.balances()
+            .into_iter()
+            .zip(self.plan.base_weights(total))
+            .find(|((a, v, _, _), base)| {
+                a != CASH && *v == 0 && (!base.is_zero() || self.plan.schedule.is_none())
+            })
+            .map(|((a, _, _, _), _)| format!("{a} は保有なし、または評価額が0円です"))
+    }
+    pub(crate) fn price_error(&self, day: Date) -> Option<String> {
         for pos in self.data.positions.iter().filter(|p| p.value > 0) {
             let Some(q) = &pos.quote else {
                 return Some(format!("{} の現在値と最高値が未登録です", pos.product));
@@ -133,13 +145,7 @@ impl Input {
                 return Some(format!("{} の価格を更新してください", pos.product));
             }
         }
-        self.balances()
-            .into_iter()
-            .zip(self.plan.base_weights(total))
-            .find(|((a, v, _, _), base)| {
-                a != CASH && *v == 0 && (!base.is_zero() || self.plan.schedule.is_none())
-            })
-            .map(|((a, _, _, _), _)| format!("{a} は保有なし、または評価額が0円です"))
+        None
     }
     fn remaining(&self, asset: &str, previous: Option<&Self>) -> Option<Fraction> {
         if asset == CASH {
@@ -220,7 +226,11 @@ pub struct Change {
     pub composition_pt_1e5: i64,
 }
 
-pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint>> {
+pub(super) fn raw_weights(
+    input: &Input,
+    rows: &mut [Row],
+    shocks: &[Shock],
+) -> Result<Vec<BigUint>> {
     let mut weights = Vec::new();
     let scale = BigUint::from(10u64).pow(80);
     let bases = input.plan.base_weights(rows.iter().map(|r| r.value).sum());
@@ -235,6 +245,12 @@ pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint
                 asset.name
             )
         })?;
+        // All quotes in an asset share the factor. Apply it exactly after
+        // weighting by the simulated yen values, without rounding NAV or changing ATH.
+        let remaining = match shocks.iter().find(|s| s.asset == asset.name) {
+            Some(s) => remaining * Fraction::new((FULL - s.drop_bp).into(), FULL.into()),
+            None => remaining,
+        };
         row.drop_bp = ((Fraction::one() - &remaining) * BigUint::from(FULL))
             .to_integer()
             .to_u64()

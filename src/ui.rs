@@ -1,3 +1,4 @@
+mod crash;
 #[cfg(test)]
 use crate::fixtures::weighted_sample as sample;
 use crate::form::{Form, percent};
@@ -9,6 +10,7 @@ const DRAFT_CONFLICT: &str =
     "下書きの作成後に履歴が変わりました。最新の記録から入力し直してください";
 
 enum Page {
+    Crash(crash::Crash),
     Unavailable,
     Edit,
     Holdings,
@@ -1167,7 +1169,7 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
     }
     body
 }
-const LABELS: [&str; 8] = [
+const LABELS: [&str; 9] = [
     "ダッシュボード",
     "アセットアロケーション設定",
     "保有資産",
@@ -1176,6 +1178,7 @@ const LABELS: [&str; 8] = [
     "設定",
     "保存前の確認",
     "読み込みエラー",
+    "暴落試算",
 ];
 fn trade_text(row: &Row) -> String {
     let trade = match (row.asset == CASH, row.trade.signum()) {
@@ -1204,7 +1207,7 @@ fn bar(bp: u64, color: u32) -> Div {
 impl Dashboard {
     // Refresh the read-only views independently of the revision a draft was based on.
     fn refresh_records(&mut self, cx: &mut App) -> Result<()> {
-        let store = Store::open()?;
+        let store = Store::open_existing()?;
         let history = store.load()?;
         self.apply_records(store.path().to_owned(), history, cx);
         Ok(())
@@ -1246,6 +1249,7 @@ impl Dashboard {
             2 => Page::Holdings,
             3 => Page::Rebalance,
             4 => Page::History,
+            8 => Page::Crash(crash::Crash::new(&self.history, cx)),
             _ => Page::Settings,
         };
     }
@@ -1552,11 +1556,17 @@ impl Render for Dashboard {
             Page::Settings => 5,
             Page::Preview(..) => 6,
             Page::Unavailable => 7,
+            Page::Crash(_) => 8,
         };
         let mut nav = line()
             .child(title(LABELS[active]).when(editing, |t| t.min_w(px(140.)).flex_shrink_0()));
         if dirty {
             nav = nav.child(div().text_color(rgb(0x994114)).child("下書きあり"));
+        }
+        if let Page::Crash(c) = &self.page
+            && !self.state.read_failed
+        {
+            nav = stack().gap_1().child(nav).child(c.status(window, cx));
         }
         let (key, body) = match &self.page {
             _ if self.state.read_failed => (
@@ -1564,7 +1574,7 @@ impl Render for Dashboard {
                 card()
                     .child(title("保存済みの記録を確認できません"))
                     .child(button("再試行", cx, move |s, cx| {
-                        if active >= 6 {
+                        if matches!(active, 6 | 7) {
                             return s.reload(cx);
                         }
                         s.navigate(active, cx);
@@ -1572,6 +1582,7 @@ impl Render for Dashboard {
                     })),
             ),
             Page::Settings => (7, self.settings(cx)),
+            Page::Crash(c) => (10, c.view(&self.history, compact, cx)),
             Page::Start | Page::Rebalance
                 if self.history.last().is_some_and(|e| {
                     e.snapshot.report.is_none() || e.snapshot.input.unavailable(today()).is_some()
@@ -1839,8 +1850,8 @@ impl Render for Dashboard {
             )
             .pb_3();
         if active != 7 {
-            for (n, label) in LABELS.iter().take(6).enumerate() {
-                let label = *label;
+            for n in [0, 1, 2, 3, 8, 4, 5] {
+                let label = LABELS[n];
                 let selected =
                     active == n || active == 6 && n == if self.state.holdings { 2 } else { 1 };
                 side = side.child(
@@ -1864,7 +1875,7 @@ impl Render for Dashboard {
                                 .w(px(16.))
                                 .flex_shrink_0()
                                 .text_color(rgb(0x116c63))
-                                .child(["◫", "◉", "◇", "⇄", "◷", "⚙︎"][n]),
+                                .child(["◫", "◉", "◇", "⇄", "◷", "⚙︎", "", "", "↘"][n]),
                         )
                         .child(div().flex_1().min_w_0().child(if n == 1 && compact {
                             "アセット\nアロケーション\n設定"
@@ -1926,6 +1937,20 @@ impl Render for Dashboard {
                                     .min_h_0()
                                     .flex_1()
                                     .overflow_scroll()
+                                    .when(active == 8, |d| {
+                                        let Page::Crash(c) = &self.page else { unreachable!() };
+                                        d.track_scroll(&c.scroll)
+                                            .on_action(cx.listener(|s, _: &crate::field::Tab, w, cx| {
+                                                w.focus_next(cx);
+                                                if let Page::Crash(c) = &s.page { c.reveal(w, cx); }
+                                                cx.notify()
+                                            }))
+                                            .on_action(cx.listener(|s, _: &crate::field::Prev, w, cx| {
+                                                w.focus_prev(cx);
+                                                if let Page::Crash(c) = &s.page { c.reveal(w, cx); }
+                                                cx.notify()
+                                            }))
+                                    })
                                     .when(editing, |d| {
                                         d.track_scroll(&self.form.scroll)
                                             .on_action(cx.listener(

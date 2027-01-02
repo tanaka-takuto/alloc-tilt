@@ -8,7 +8,7 @@ use gpui::{App, Div, Entity, Focusable, div, prelude::*, px, rgb};
 pub fn percent(bp: u64) -> String {
     format!("{}.{:02}", bp / 100, bp % 100)
 }
-fn bp(s: &str) -> Result<u64> {
+pub(crate) fn bp(s: &str) -> Result<u64> {
     let (whole, fraction) = s.split_once('.').unwrap_or((s, ""));
     ensure!(
         whole.len() <= 3 && fraction.len() <= 2 && fraction.bytes().all(|b| b.is_ascii_digit()),
@@ -239,6 +239,33 @@ pub struct Form {
     pub assets: Vec<Fields<4>>,
     pub products: Vec<Fields<7>>,
 }
+pub(crate) fn reveal_input<'a>(
+    fields: impl Iterator<Item = &'a Entity<TextInput>>,
+    scroll: &gpui::ScrollHandle,
+    w: &gpui::Window,
+    cx: &App,
+) {
+    let Some(b) = fields
+        .filter_map(|field| {
+            let f = field.read(cx);
+            f.focus_handle(cx)
+                .is_focused(w)
+                .then_some(f.last_bounds)
+                .flatten()
+        })
+        .next()
+    else {
+        return;
+    };
+    let viewport = scroll.bounds();
+    let mut offset = scroll.offset();
+    offset.y += (viewport.top() + px(42.) - b.top()).max(px(0.))
+        + (viewport.bottom() - px(14.) - b.bottom()).min(px(0.));
+    offset.x += (viewport.left() + px(10.) - b.left()).max(px(0.))
+        + (viewport.right() - px(10.) - b.right()).min(px(0.));
+    scroll.set_offset(offset);
+}
+
 impl Form {
     pub fn focus_amount(&self, index: usize, w: &mut gpui::Window, cx: &mut App) {
         let amount = if index == 0 {
@@ -268,25 +295,7 @@ impl Form {
             }))
             .chain(self.assets.iter().flat_map(|row| row.inputs.iter()))
             .chain(self.products.iter().flat_map(|row| row.inputs.iter()));
-        let Some(b) = fields
-            .filter_map(|field| {
-                let f = field.read(cx);
-                f.focus_handle(cx)
-                    .is_focused(w)
-                    .then_some(f.last_bounds)
-                    .flatten()
-            })
-            .next()
-        else {
-            return;
-        };
-        let viewport = self.scroll.bounds();
-        let mut offset = self.scroll.offset();
-        offset.y += (viewport.top() + px(42.) - b.top()).max(px(0.))
-            + (viewport.bottom() - px(14.) - b.bottom()).min(px(0.));
-        offset.x += (viewport.left() + px(10.) - b.left()).max(px(0.))
-            + (viewport.right() - px(10.) - b.right()).min(px(0.));
-        self.scroll.set_offset(offset);
+        reveal_input(fields, &self.scroll, w, cx);
     }
 
     pub fn new(i: Option<&Input>, cx: &mut App) -> Self {
