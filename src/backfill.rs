@@ -213,35 +213,11 @@ fn sum_marker(name: &str) -> bool {
     name.match_indices('計').any(|(i, marker)| {
         let before = &name[..i];
         let after = &name[i + marker.len()..];
-        if after.starts_with('量') || (after.starts_with('画') && !after.starts_with("画面")) {
-            return false;
-        }
-        before.is_empty()
-            || after.starts_with(|c: char| c.is_ascii_digit())
-            || [
-                "円", "jpy", "usd", "yen", "千円", "万円", "税引", "税込", "税抜",
-            ]
-            .iter()
-            .any(|unit| after.starts_with(unit) || before.ends_with(unit))
-            || [
-                "株",
-                "株式",
-                "現金",
-                "債券",
-                "投信",
-                "預金",
-                "商品",
-                "銘柄",
-                "資産",
-                "口座",
-                "保有",
-                "投資",
-                "評価額",
-                "残高",
-                "金額",
-            ]
-            .iter()
-            .any(|asset| before.ends_with(asset))
+        // 計 can end any account or category name. Exclude compounds
+        // where it belongs to the asset itself, even before a year or unit.
+        !before.ends_with(['時', '設', '会', '家', '統', '生'])
+            && !after.starts_with('量')
+            && (!after.starts_with('画') || after.starts_with("画面"))
     })
 }
 
