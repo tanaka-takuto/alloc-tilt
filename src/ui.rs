@@ -1223,8 +1223,8 @@ impl Render for Dashboard {
         crate::update::protect_draft(
             dirty || self.state.pending.is_some() || self.state.folder_input.is_some(),
         );
-        let editing = matches!(self.page, Page::Edit | Page::Holdings);
         let mut constraint_error = None;
+        let editing = matches!(self.page, Page::Edit | Page::Holdings);
         let preview = if editing {
             let result = self.draft(cx);
             if self.state.validating && !self.state.read_failed {
