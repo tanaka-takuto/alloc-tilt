@@ -73,25 +73,50 @@ echo "$*" >> "$RUNNER_TEMP/calls"
 case "$1 $2" in
   "api "*/git/ref/*) [[ "$MODE" != new ]] ;;
   "api "*/commits/*) if [[ "$MODE" == moved ]]; then echo wrong; else echo "$GITHUB_SHA"; fi ;;
+  "api "*/releases/generate-notes)
+    [[ "$MODE" != failure ]] || exit 1
+    printf '## Changes\n\n* Example #42\n' ;;
+  "release create") printf '%s' "\${!#}" > "$RUNNER_TEMP/body" ;;
   "release view")
-    [[ "$MODE" != new ]] || exit 1
-    printf '[true,"<!-- alloc-tilt:%s -->"]' "$GITHUB_SHA" ;;
+    case "$MODE" in
+      resume|published) jq -Rs --arg mode "$MODE" '[$mode == "resume", .]' "$RUNNER_TEMP/body" ;;
+      foreign) echo '[true,"<!-- alloc-tilt:other -->"]' ;;
+      *) exit 1 ;;
+    esac ;;
   *) exit 0 ;;
 esac
 `, { mode: 0o755 });
-  const run = mode => {
+  const run = (mode, previous = "") => {
     writeFileSync(join(dir, "calls"), "");
     execFileSync("script/release/publish.sh", { env: { ...process.env,
-      PATH: dir + ":" + process.env.PATH, MODE: mode, GITHUB_SHA: sha,
+      PATH: dir + ":" + process.env.PATH, MODE: mode, GITHUB_SHA: sha, PREVIOUS_TAG: previous,
       GITHUB_REPOSITORY: "test/fixture", RUNNER_TEMP: dir, TAG: "v" + version, VERSION: version } });
     return readFileSync(join(dir, "calls"), "utf8");
   };
   const calls = run("new");
   assert.ok(calls.includes("sha=" + sha));
   assert.match(calls, /release create[\s\S]*release upload[\s\S]*release edit/);
-  assert.doesNotMatch(run("resume"), /release create/);
-  assert.throws(() => run("moved"));
-  assert.doesNotMatch(readFileSync(join(dir, "calls"), "utf8"), /release upload|release edit/);
+  assert.ok(calls.includes("api repos/test/fixture/releases/generate-notes --method POST -f tag_name=v" + version));
+  assert.doesNotMatch(calls, /previous_tag_name/);
+  assert.ok(calls.includes("--title v" + version + " --notes"));
+  assert.match(run("new", "v0.0.9"), /generate-notes .* -f previous_tag_name=v0\.0\.9/);
+  const body = readFileSync(join(dir, "body"), "utf8");
+  assert.match(body, /^Apple Silicon \/ macOS 15 以降。Developer ID 署名・公証なし。/);
+  assert.ok(body.endsWith("\n\n## Changes\n\n* Example #42\n\n<!-- alloc-tilt:" + sha + " -->"));
+  const retry = run("resume");
+  assert.doesNotMatch(retry, /generate-notes|release create|--notes/);
+  assert.match(retry, /release upload[\s\S]*release edit/);
+  const publish = `release edit v${version} --title v${version} --draft=false --latest`;
+  assert.ok(calls.includes(publish));
+  assert.ok(retry.includes(publish));
+  writeFileSync(join(dir, "body"), `Legacy notice\n<!-- alloc-tilt:${sha} -->`);
+  const legacy = run("resume");
+  assert.ok(legacy.includes(publish));
+  assert.doesNotMatch(legacy, /generate-notes|release create|--notes/);
+  for (const mode of ["moved", "foreign", "published", "failure"]) {
+    assert.throws(() => run(mode));
+    assert.doesNotMatch(readFileSync(join(dir, "calls"), "utf8"), /release create|release upload|release edit/);
+  }
 });
 
 test("only upstream protected main can deploy, with or without reviewers", t => {
@@ -149,26 +174,31 @@ test("plan CLI reads the merged PR and rejects tags even on retries", t => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "git"), `#!/bin/bash
 case "$1" in
-  rev-parse) echo head ;;
+  rev-parse) if [[ "$2" == HEAD ]]; then echo head; else echo base; fi ;;
   rev-list) printf 'head\\nbase\\n' ;;
-  tag) exit 0 ;;
+  tag) echo "$PREVIOUS" ;;
   *) exit 1 ;;
 esac
 `, {mode: 0o755});
   writeFileSync(join(dir, "gh"), `#!/bin/bash
 case "$4" in
-  */releases*) echo '[[]]' ;;
+  */releases*) echo "$RELEASES" ;;
   */pulls*) echo "$PULLS" ;;
   *) exit 1 ;;
 esac
 `, {mode: 0o755});
-  const run = ref => execFileSync(process.execPath, ["script/release/plan.mjs"], {
+  const output = join(dir, "output");
+  const run = (ref, previous = "") => execFileSync(process.execPath, ["script/release/plan.mjs"], {
     encoding: "utf8", stdio: "pipe",
     env: {PATH: dir + ":" + process.env.PATH, GITHUB_REF: ref, GITHUB_SHA: "head",
+      PREVIOUS: previous, GITHUB_OUTPUT: output,
+      RELEASES: JSON.stringify([previous ? [{tag_name: previous}] : []]),
       PULLS: JSON.stringify([[pull("feat: $(exit 42)")]])}
   }).trim();
   const tag = "v" + readFileSync("Cargo.toml", "utf8").match(/^version = "([^"]+)"/m)[1];
   assert.equal(run("refs/heads/main"), tag);
-  assert.equal(run("refs/heads/main"), tag);
+  assert.equal(readFileSync(output, "utf8"), "tag=" + tag + "\nprevious=\n");
+  assert.equal(run("refs/heads/main", "v1.2.3"), "v1.3.0");
+  assert.ok(readFileSync(output, "utf8").endsWith("tag=v1.3.0\nprevious=v1.2.3\n"));
   assert.throws(() => run("refs/tags/" + tag));
 });
