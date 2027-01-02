@@ -439,6 +439,19 @@ fn totals_match_named_components_on_the_same_day() {
 #[test]
 fn subtotals_include_all_accounts_regardless_of_order() {
     for (a, b) in [
+        ("SPY（本人）", "SPY（配偶者）"),
+        ("SPY（A社）", "SPY（B社）"),
+    ] {
+        let name = format!("Total U.S. Stock（{a}・{b}）");
+        for csv in [
+            format!("日付,{a},{b},{name}\n2024/1/1,100,200,300"),
+            format!("日付,資産名,評価額\n2024/1/1,{a},100\n2024/1/1,{b},200\n2024/1/1,{name},300"),
+        ] {
+            let p = preview_csv(&csv, &[], &[]).unwrap();
+            assert!(!p.errors.is_empty() && p.days.is_empty(), "{csv}");
+        }
+    }
+    for (a, b) in [
         ("SPY（特定口座）", "SPY（NISA）"),
         ("SPY（NISA）", "SPY（特定口座）"),
         ("SPY", "SPY（NISA）"),
@@ -463,6 +476,17 @@ fn subtotals_include_all_accounts_regardless_of_order() {
 
 #[test]
 fn currency_note_does_not_hide_a_subtotal() {
+    let normal = "日付,NISA（国内株）,NISA（米国株）,JPY,Total Stock Market ETF（NISA）（JPY）\n2021/1/1,100,200,50,170";
+    let p = preview_csv(normal, &[], &[]).unwrap();
+    assert!(p.errors.is_empty());
+    assert_eq!(p.days[0].total(), Some(520));
+    for sep in [" ", "・", "-", "/", "_", "　", "：", "（", ""] {
+        let csv = format!(
+            "日付,SPY（あおば銀行）,SPLG（みどり銀行{sep}NISA）,現金,Total_US_Stock（あおばとみどり銀行口座）\n2021/1/1,100,200,50,300"
+        );
+        let p = preview_csv(&csv, &[], &[]).unwrap();
+        assert!(!p.errors.is_empty() && p.days.is_empty(), "{csv}");
+    }
     for parts in [
         ["SPY", "SPLG", "JPY"],
         ["SPY", "JPY", "SPLG"],
@@ -488,6 +512,7 @@ fn currency_note_does_not_hide_a_subtotal() {
         "日付,SPY,SPLG,JPY,Total U.S. Stock（SPY）（SPLG）（単位：JPY）\n2021/1/1,100,200,50,300",
         "日付,SPY（あおば銀行）,SPLG（みどり銀行）,Total_US_Stock（あおばとみどり銀行口座）\n2021/1/1,100,200,300",
         "日付,SPY（あおば銀行）,SPLG（みどり銀行）,現金,Total_US_Stock（あおばとみどり銀行口座）\n2021/1/1,100,200,50,300",
+        "日付,SPY（NISA）,SPY（特定）,Total U.S. Stock（SPY・全保有分）\n2021/1/1,100,200,300",
         "日付,SPY（NISA）,SPY（特定）,S&P500（NISA）,Total U.S. Stock（SPY・S&P500）（NISA）\n2021/1/1,100,200,50,150",
         "日付,SPY（NISA）,SPY（特定口座）,S&P500,JPY,Total U.S. Stock（SPY・S&P500・JPY）\n2021/1/1,50,100,200,25,350",
         "日付,SPY,S&P500,JPY,Total U.S. Stock（SPY・S&P500・JPY）\n2021/1/1,100,200,50,300",

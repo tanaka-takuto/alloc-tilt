@@ -328,13 +328,33 @@ impl ComponentGroup<'_> {
             second = second.min(n.max(min));
             min = min.min(n);
         }
-        // A named list can include an account abbreviation, an index or a
-        // currency also used as a column. Only flag a possible subtotal if
-        // at least two balances fit, and never exceed their combined value.
-        value > 0
-            && second != u64::MAX
-            && value <= sum
-            && (value == sum || (!self.exact && value >= min + second))
+        if value == 0 || second == u64::MAX || value > sum || value < min + second {
+            return false;
+        }
+        if value == sum || self.exact {
+            return value == sum;
+        }
+        // Only combine balances of columns identified in the heading.
+        // Bound work for arbitrary CSV inputs. When the set grows too large
+        // to rule out a subtotal, require an unambiguous label.
+        let mut sums = HashSet::new();
+        let mut next = Vec::new();
+        for n in self.members.iter().filter_map(|m| amounts.get(m).copied()) {
+            if n > value {
+                continue;
+            }
+            if sums.contains(&(value - n)) {
+                return true;
+            }
+            next.clear();
+            next.extend(sums.iter().map(|&s| s + n).filter(|&s| s <= value));
+            sums.extend(next.iter().copied());
+            sums.insert(n);
+            if sums.len() > 1024 {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -351,13 +371,10 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
     for (j, key) in keys.iter().enumerate() {
         for part in key.split(['(', ')', '[', ']', '【', '】', '「', '」', '《', '》', '・'])
         {
-            let owner = part
-                .trim()
-                .split_once("口座")
-                .map_or(part.trim(), |(s, _)| s);
-            if let Some(stem) = owner
-                .strip_suffix("銀行")
-                .or_else(|| owner.strip_suffix("証券"))
+            if let Some(stem) = part
+                .split_once("銀行")
+                .or_else(|| part.split_once("証券"))
+                .map(|(stem, _)| stem.trim())
                 && !stem.is_empty()
             {
                 aliases.entry(stem).or_insert_with(Vec::new).push(j);
@@ -423,56 +440,53 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
             });
         }
         let mut all = vec![];
-        let mut labels = HashSet::new();
-        for part in note.split(['(', '[', '【', '「', '《']) {
-            let mut rest = part;
-            while !rest.is_empty() {
-                if let Some((alias, accounts)) = aliases.iter().find(|(s, owners)| {
-                    owners.iter().any(|&owner| owner != i)
-                        && rest.strip_prefix(s).is_some_and(|after| {
-                            !after.starts_with(char::is_alphanumeric)
-                                || after.starts_with(['と', 'を', 'や'])
-                                || [
-                                    "及び",
-                                    "および",
-                                    "ならびに",
-                                    "並びに",
-                                    "銀行口座",
-                                    "証券口座",
-                                    "口座",
-                                    "銀行",
-                                    "証券",
-                                ]
-                                .iter()
-                                .any(|suffix| after.starts_with(suffix))
-                        })
-                }) {
-                    // Count distinct aliases, not the accounts behind one
-                    // ticker. A single SPY annotation can identify a fund.
-                    labels.insert(*alias);
-                    for &j in accounts {
-                        if i != j && !all.contains(&assets[j].as_str()) {
-                            all.push(assets[j].as_str());
-                        }
+        let mut labels = 0;
+        // Match complete account labels before treating parentheses as separators.
+        let mut rest = note;
+        while !rest.is_empty() {
+            if let Some((alias, accounts)) = aliases.iter().find(|(s, owners)| {
+                owners.iter().any(|&owner| owner != i)
+                    && rest.strip_prefix(s).is_some_and(|after| {
+                        !after.starts_with(char::is_alphanumeric)
+                            || after.starts_with(['と', 'を', 'や'])
+                            || [
+                                "及び",
+                                "および",
+                                "ならびに",
+                                "並びに",
+                                "銀行口座",
+                                "証券口座",
+                                "口座",
+                                "銀行",
+                                "証券",
+                            ]
+                            .iter()
+                            .any(|suffix| after.starts_with(suffix))
+                    })
+            }) {
+                labels += 1;
+                for &j in accounts {
+                    if i != j && !all.contains(&assets[j].as_str()) {
+                        all.push(assets[j].as_str());
                     }
-                    rest = &rest[alias.len()..];
                 }
-                if let Some(join) = ["及び", "および", "ならびに", "並びに"]
-                    .into_iter()
-                    .find(|join| rest.starts_with(join))
-                {
-                    rest = &rest[join.len()..];
-                    continue;
-                }
-                let Some((_, next)) =
-                    rest.split_once(|c: char| !c.is_alphanumeric() || matches!(c, 'と' | 'や'))
-                else {
-                    break;
-                };
-                rest = next;
+                rest = &rest[alias.len()..];
             }
+            if let Some(join) = ["及び", "および", "ならびに", "並びに"]
+                .into_iter()
+                .find(|join| rest.starts_with(join))
+            {
+                rest = &rest[join.len()..];
+                continue;
+            }
+            let Some((_, next)) =
+                rest.split_once(|c: char| !c.is_alphanumeric() || matches!(c, 'と' | 'や'))
+            else {
+                break;
+            };
+            rest = next;
         }
-        if labels.len() >= 2 && all.len() >= 2 {
+        if labels >= 2 && all.len() >= 2 {
             groups.push(ComponentGroup {
                 asset,
                 members: all,
@@ -648,6 +662,10 @@ fn is_sum_label(name: &str) -> bool {
         "銘柄数",
         "合計",
         "合算",
+        "全保有分",
+        "全保有額",
+        "全口座分",
+        "全銘柄分",
         "総計",
         "小計",
         "総資産",
@@ -960,7 +978,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 .collect();
             if let Some(group) = groups.iter().find(|group| group.overlaps(&amounts)) {
                 result.errors.push(format!(
-                    "{}　{} に複数の明細名が含まれます。合計欄を除いてください",
+                    "{}　{} は小計の可能性があります。合計欄を除くか、単独の商品なら名前を区別してください",
                     day.date, group.asset
                 ));
                 continue;
