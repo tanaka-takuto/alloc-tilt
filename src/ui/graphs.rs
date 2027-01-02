@@ -108,10 +108,20 @@ pub(super) fn trend(
             .child(title("総資産の推移"))
             .child(muted(format!("評価日順・直近{}件", records.len()))),
     );
+    let details = |d: Div| {
+        d.children(records.iter().rev().map(|(date, value, source)| {
+            line()
+                .justify_between()
+                .child(muted(format!("{date}　{source}")))
+                .child(value.map(money).unwrap_or_else(|| "合計不明".into()))
+        }))
+    };
     let totals: Vec<_> = records.iter().map(|r| r.1).collect();
     let known = totals.iter().flatten().copied();
     let Some(min) = known.clone().min() else {
-        return panel.child(muted("総資産を算出できる記録がありません"));
+        return panel
+            .child(muted("総資産を算出できる記録がありません"))
+            .when(state.show_names, details);
     };
     let max = known.clone().max().unwrap();
     let count = known.count();
@@ -124,7 +134,8 @@ pub(super) fn trend(
                     .child(muted(records[0].0.to_owned()))
                     .child(money(min)),
             )
-            .child(muted("次の記録から推移を表示します"));
+            .child(muted("次の記録から推移を表示します"))
+            .when(state.show_names, details);
     }
     let focus = state.hover_point.filter(|&i| i < slots);
     let readout = focus
@@ -261,14 +272,7 @@ pub(super) fn trend(
                     d.child(muted(records[slots - 1].0.to_owned()))
                 }),
         )
-        .when(state.show_names, |d| {
-            d.children(records.iter().rev().map(|(date, value, source)| {
-                line()
-                    .justify_between()
-                    .child(muted(format!("{date}　{source}")))
-                    .child(value.map(money).unwrap_or_else(|| "合計不明".into()))
-            }))
-        })
+        .when(state.show_names, details)
         .when(count < slots, |d| {
             d.child(muted(format!("合計不明の{}件は空白", slots - count)))
         })
@@ -307,7 +311,10 @@ pub(super) fn asset_hover(
 
 pub(super) fn distribution(r: &Report, state: &Session, cx: &mut Context<Dashboard>) -> Div {
     use std::f32::consts::TAU;
-    let active = state.hover_asset.filter(|&n| n < r.rows.len());
+    let active = state
+        .hover_asset
+        .or(state.ring_asset)
+        .filter(|&n| n < r.rows.len());
     let mut sum = 0u64;
     let ends: Vec<_> = r
         .rows
@@ -432,14 +439,14 @@ pub(super) fn distribution(r: &Report, state: &Session, cx: &mut Context<Dashboa
                             .contains(&x.hypot(y))
                             .then(|| edges.iter().position(|&end| angle < end))
                             .flatten();
-                        if selected != s.state.hover_asset {
-                            s.state.hover_asset = selected;
+                        if selected != s.state.ring_asset {
+                            s.state.ring_asset = selected;
                             cx.notify();
                         }
                     }))
                     .on_hover(cx.listener(|s, over: &bool, _, cx| {
                         if !over {
-                            s.state.hover_asset = None;
+                            s.state.ring_asset = None;
                             cx.notify();
                         }
                     })),

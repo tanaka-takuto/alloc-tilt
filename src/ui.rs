@@ -68,6 +68,7 @@ struct Session {
     dashboard_scroll: gpui::ScrollHandle,
     legend_scroll: gpui::ScrollHandle,
     hover_asset: Option<usize>,
+    ring_asset: Option<usize>,
     hover_point: Option<usize>,
     saved_revision: Option<usize>,
     reduce_motion: bool,
@@ -1502,6 +1503,7 @@ impl Dashboard {
         }
         self.state.history_page = 0;
         self.state.hover_asset = None;
+        self.state.ring_asset = None;
         self.state.hover_point = None;
         self.state.saved_revision = None;
         self.state.dashboard_scroll.set_offset(Default::default());
@@ -1605,7 +1607,10 @@ impl Dashboard {
                     .rounded_md()
                     .p_2()
                     .id(("comparison", n))
-                    .when(self.state.hover_asset == Some(n), |d| d.bg(rgb(0xe2f2ef)))
+                    .when(
+                        self.state.hover_asset.or(self.state.ring_asset) == Some(n),
+                        |d| d.bg(rgb(0xe2f2ef)),
+                    )
                     .on_hover(graphs::asset_hover(n, cx))
                     .child(overview::comparison(n, row, a, self.state.show_names))
                     .when(self.state.show_names, |d| d.child(muted(money(row.value)))),
@@ -2126,10 +2131,13 @@ impl Render for Dashboard {
                 self.history_view(cx)
             }
         };
-        let shortcuts = matches!(self.page, Page::Start | Page::Edit | Page::Holdings)
-            && !self.state.read_failed
+        let shortcuts = matches!(
+            self.page,
+            Page::Start | Page::Edit | Page::Holdings | Page::Rebalance
+        ) && !self.state.read_failed
             && !self.state.discard;
-        let focus_navigation = shortcuts && (active == 0 || active == 2 && !self.has_assets(cx));
+        let scroll_page = matches!(active, 0 | 3);
+        let focus_navigation = shortcuts && (scroll_page || active == 2 && !self.has_assets(cx));
         let focus = self
             .state
             .navigation_focus
@@ -2175,7 +2183,7 @@ impl Render for Dashboard {
                             })
                             .hover(|d| d.bg(rgb(0xd4e7e6)))
                             .active(|d| d.bg(rgb(0xaed6d0)))
-                            .when(active == 0 && shortcuts && n < 3, |d| {
+                            .when(scroll_page && shortcuts && n < 3, |d| {
                                 d.focusable()
                                     .tab_stop(true)
                                     .focus_visible(|d| d.bg(rgb(0xb4d1f3)))
@@ -2197,7 +2205,9 @@ impl Render for Dashboard {
                     );
             }
         }
-        if shortcuts {
+        if shortcuts && active == 3 {
+            side = side.child(muted("PgUp / PgDn　画面").p_2());
+        } else if shortcuts {
             side = side
                 .child(
                     muted(if self.state.show_names {
@@ -2256,7 +2266,7 @@ impl Render for Dashboard {
             .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|s,_,_,_|s.state.mouse_down=false))
             .when(shortcuts, |d| d.capture_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
                 if !s.state.mouse_down && e.keystroke.modifiers == gpui::Modifiers::default() && matches!(e.keystroke.key.as_str(),"pageup"|"pagedown") {
-                    let scroll=if active==0 {&s.state.dashboard_scroll} else {&s.state.legend_scroll};
+                    let scroll=if scroll_page {&s.state.dashboard_scroll} else {&s.state.legend_scroll};
                     let dy=scroll.bounds().size.height*if e.keystroke.key=="pageup"{0.85}else{-0.85};
                     scroll.set_offset(scroll.offset()+gpui::point(px(0.),dy));cx.stop_propagation();cx.notify();return;
                 }
@@ -2265,8 +2275,8 @@ impl Render for Dashboard {
                     "1" => 0,
                     "2" => 1,
                     "3" => 2,
-                    "." => {s.state.reduce_motion = !s.state.reduce_motion;cx.stop_propagation();cx.notify();return;} ,
-                    "/" => { s.state.show_names = !s.state.show_names; s.state.reveal_on_entry=true; cx.stop_propagation(); cx.notify(); return; },
+                    "." if active!=3 => {s.state.reduce_motion = !s.state.reduce_motion;cx.stop_propagation();cx.notify();return;} ,
+                    "/" if active!=3 => { s.state.show_names = !s.state.show_names; s.state.reveal_on_entry=true; cx.stop_propagation(); cx.notify(); return; },
                     _ => return,
                 };
                 cx.stop_propagation();
@@ -2312,7 +2322,7 @@ impl Render for Dashboard {
                                     .min_h_0()
                                     .flex_1()
                                     .overflow_scroll()
-                                    .when(active==0,|d|d.track_scroll(&self.state.dashboard_scroll))
+                                    .when(scroll_page,|d|d.track_scroll(&self.state.dashboard_scroll))
                                     .when(key==11,|d|{
                                         let m=self.state.manual.as_ref().unwrap();
                                         d.track_scroll(&m.scroll)

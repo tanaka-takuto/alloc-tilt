@@ -431,7 +431,11 @@ fn trend_keeps_missing_valuations_and_excludes_settings(cx: &mut gpui::TestAppCo
     cx.simulate_resize(gpui::size(px(1100.), px(780.)));
     cx.run_until_parked();
     assert!(cx.debug_bounds("推移点 3").is_none());
-    for label in ["推移点 1", "内訳 1", "推移点 2"] {
+    let c = cx.debug_bounds("構成リング").unwrap().center();
+    cx.simulate_mouse_move(c + gpui::point(px(52.), px(0.)), None, Default::default());
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert!(s.state.ring_asset.is_some()));
+    for label in ["内訳 1", "推移点 1", "内訳 1", "推移点 2"] {
         let p = cx.debug_bounds(label).unwrap().center();
         cx.simulate_mouse_move(p, None, Default::default());
         cx.run_until_parked();
@@ -457,6 +461,25 @@ fn trend_keeps_missing_valuations_and_excludes_settings(cx: &mut gpui::TestAppCo
     cx.simulate_keystrokes("cmd-.");
     cx.run_until_parked();
     view.read_with(cx, |s, _| assert!(s.state.reduce_motion));
+    for k in ["tab", "tab", "tab", "tab", "tab", "tab", "enter"] {
+        cx.simulate_keystrokes(k);
+        cx.run_until_parked();
+    }
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert!(matches!(s.page, Page::Rebalance)));
+    for k in ["tab", "pagedown"] {
+        cx.simulate_keystrokes(k);
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |s, _| {
+        assert!(s.state.dashboard_scroll.offset().y < px(0.))
+    });
+    cx.simulate_keystrokes("cmd-1");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert!(matches!(s.page, Page::Start)));
 }
 
 #[cfg(test)]
