@@ -414,6 +414,7 @@ impl Input {
                             ensure!(
                                 if peak.nav == prior.nav {
                                     peak.date == prior.date
+                                        || prior.date.is_empty() && peak.date.as_str() <= date
                                 } else {
                                     peak.nav > prior.nav
                                         && (peak.date.as_str() > date
@@ -731,6 +732,43 @@ fn schedule_history_replays_with_and_without_balances() {
             .contains("tolerance")
     );
     assert_eq!(store.load().unwrap(), [old, saved, current, next]);
+}
+
+#[test]
+fn unknown_peak_date_can_be_completed_but_not_erase_a_known_date() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let mut input = weighted_sample();
+    input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date
+        .clear();
+    let first = store.save(None, input.clone()).unwrap();
+    assert_eq!(
+        first.snapshot.report,
+        weighted_sample().evaluate(today()).unwrap()
+    );
+    let mut higher = input.clone();
+    higher.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav += 1;
+    assert!(store.save(Some(&first), higher).is_err());
+    let second = store.save(Some(&first), weighted_sample()).unwrap();
+    assert!(store.save(Some(&second), input).is_err());
+    assert_eq!(store.load().unwrap(), [first, second]);
 }
 
 #[test]

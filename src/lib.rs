@@ -501,11 +501,12 @@ impl Input {
                     if let Some(peak) = &h.peak {
                         source_label(&peak.source)
                             .with_context(|| format!("{number} の最高値の取得元"))?;
-                        let d = parse(&peak.date)?;
+                        let d = (!peak.date.is_empty())
+                            .then(|| parse(&peak.date))
+                            .transpose()?;
                         ensure!(
                             (h.nav..=MAX).contains(&peak.nav)
-                                && d <= day
-                                && (day > d || peak.nav == h.nav),
+                                && d.is_none_or(|d| day > d || day == d && peak.nav == h.nav),
                             "{number} の現在値・最高値と日付を確認してください"
                         );
                     }
