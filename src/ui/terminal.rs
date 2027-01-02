@@ -32,12 +32,12 @@ impl Panel {
             if let Some(remove) = self.confirm_remove {
                 let explanation = if remove {
                     format!(
-                        "このアプリが作成した ~/{} を削除します。新しいターミナルから PATH の追加が解除されます。",
+                        "このアプリが作成した ~/{} をホーム内に退避します。新しいターミナルから PATH の追加が解除されます。",
                         p.name
                     )
                 } else {
                     let verb = if p.managed() {
-                        "置き換え"
+                        "ホーム内に退避して再作成"
                     } else {
                         "新規作成"
                     };
@@ -59,7 +59,7 @@ impl Panel {
                         }))
                         .child(button(
                             if remove {
-                                "設定を削除"
+                                "退避して解除"
                             } else {
                                 "PATH に追加する"
                             },
@@ -74,12 +74,14 @@ impl Panel {
                                 };
                                 let result = plan.apply(remove);
                                 *panel = Self::inspect();
-                                if let Err(e) = result {
-                                    panel.message = format!("変更結果を確認してください。{e:#}");
-                                } else if remove
-                                    && panel.plan.as_ref().is_some_and(|p| !p.managed())
-                                {
-                                    panel.message = "CLI の設定を解除しました。".into();
+                                match result {
+                                    Err(e) => {
+                                        panel.message = format!("変更結果を確認してください。{e:#}")
+                                    }
+                                    Ok(Some(path)) => panel
+                                        .message
+                                        .push_str(&format!("元の設定の退避先\n{}", path.display())),
+                                    Ok(None) => {}
                                 }
                                 Ok(())
                             },

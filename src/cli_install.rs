@@ -6,7 +6,7 @@ use std::{
     env,
     fs::{self, File},
     io::{ErrorKind, Read, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -70,7 +70,8 @@ fn read_profile(path: &Path, name: &'static str) -> Result<(Vec<u8>, Option<Owne
         "読み込み中に変更されました"
     );
     let mut tag = [0; 32];
-    let owned = if unix::fgetxattr(&file, ATTRIBUTE, &mut tag[..]).ok() == Some(tag.len())
+    let owned = if meta.mode() & 0o777 == 0o600
+        && unix::fgetxattr(&file, ATTRIBUTE, &mut tag[..]).ok() == Some(tag.len())
         && stamp(&file, name, &bytes)? == tag
     {
         Some(Owned {
@@ -86,7 +87,24 @@ fn read_profile(path: &Path, name: &'static str) -> Result<(Vec<u8>, Option<Owne
 
 fn script(directory: &str) -> Vec<u8> {
     let quoted = directory.replace('\'', "'\\''");
-    format!("# Alloc Tilt CLI\nif [[ -x '{quoted}/alloc-tilt' && :$PATH: != *:'{quoted}':* ]]; then\n  export PATH=\"$PATH\":'{quoted}'\nfi\n").into_bytes()
+    // :A resolves symlinks. Sparkle itself is a link within its framework.
+    format!(
+        r#"# Alloc Tilt CLI
+() {{
+  local bin='{quoted}'
+  local exe="$bin/alloc-tilt" plist="${{bin:h}}/Info.plist"
+  local framework="${{bin:h}}/Frameworks/Sparkle.framework"
+  local lib="$framework/Sparkle"
+  if [[ -f $exe && -x $exe && ${{exe:A}} == "$exe" &&
+        -f $plist && -r $plist && ${{plist:A}} == "$plist" &&
+        -f $lib && -r $lib && ${{lib:A}} == "$framework/"* &&
+        -n $PATH && ":${{PATH}}:" != *:"$bin":* ]]; then
+    export PATH="$PATH:$bin"
+  fi
+}}
+"#
+    )
+    .into_bytes()
 }
 
 struct Environment {
@@ -145,6 +163,22 @@ impl Environment {
                 );
             }
         }
+        let contents = exe
+            .parent()
+            .and_then(Path::parent)
+            .context("アプリの配置を確認してください")?;
+        let plist = contents.join("Info.plist");
+        let framework = contents.join("Frameworks/Sparkle.framework");
+        let lib = framework.join("Sparkle");
+        ensure!(
+            plist.is_file()
+                && plist.canonicalize()? == plist
+                && lib.is_file()
+                && lib.canonicalize()?.starts_with(&framework)
+                && unix::accessat(unix::CWD, &lib, Access::READ_OK, AtFlags::empty()).is_ok()
+                && unix::accessat(unix::CWD, &plist, Access::READ_OK, AtFlags::empty()).is_ok(),
+            "配布版の構成が不完全です。アプリを入れ直してください"
+        );
         Ok(())
     }
 
@@ -234,18 +268,17 @@ impl Plan {
             .is_some_and(|o| o.contents == script(&self.directory))
     }
 
-    pub fn apply(&self, remove: bool) -> Result<()> {
+    pub fn apply(&self, remove: bool) -> Result<Option<PathBuf>> {
         self.change(&Environment::current()?, remove)
     }
 
-    fn change(&self, env: &Environment, remove: bool) -> Result<()> {
+    fn change(&self, env: &Environment, remove: bool) -> Result<Option<PathBuf>> {
         let home = File::open(&self.home)?;
         home.try_lock()?;
         ensure!(
             *self == env.inspect()?,
             "設定が変わりました。もう一度確認してください"
         );
-        let dest = self.home.join(self.name);
         ensure!(
             if remove {
                 self.managed()
@@ -255,66 +288,94 @@ impl Plan {
             "設定を変更できません"
         );
         if !remove && self.configured() {
-            return Ok(());
+            return Ok(None);
         }
+
+        // Never recursively clean a staging directory. It may contain a file
+        // moved by another editor, including writes through a still-open fd.
         let stage = tempfile::Builder::new()
             .prefix(".alloc-tilt-")
-            .tempdir_in(&self.home)?;
-        let next = stage.path().join("next");
-        if !remove {
-            let mut file = File::create_new(&next)?;
-            let bytes = script(&self.directory);
-            file.write_all(&bytes)?;
-            unix::fsetxattr(
-                &file,
-                ATTRIBUTE,
-                &stamp(&file, self.name, &bytes)?,
-                XattrFlags::CREATE,
-            )?;
-            file.sync_all()?;
-        }
-        // Quarantine first, then verify the moved object. Never clean up an
-        // unexpected file, even when a concurrent editor prevents restoration.
-        if let Some(expected) = &self.owned {
-            let stage = stage.keep();
-            let old = stage.join("previous");
-            let move_exclusive = |from: &Path, to: &Path| {
-                unix::renameat_with(unix::CWD, from, unix::CWD, to, RenameFlags::NOREPLACE)
-            };
-            move_exclusive(&dest, &old)?;
-            let result = (|| -> Result<()> {
-                ensure!(
-                    read_profile(&old, self.name)?.1.as_ref() == Some(expected),
-                    "設定が差し替えられました"
-                );
-                if !remove {
-                    move_exclusive(&next, &dest)?;
-                }
-                Ok(())
-            })();
-            if let Err(error) = result {
-                move_exclusive(&old, &dest)
-                    .with_context(|| format!("元の設定を {} に保管しました", old.display()))?;
-                if !remove {
-                    fs::remove_file(next)?;
-                }
-                fs::remove_dir(stage)?;
-                return Err(error);
-            }
-            fs::remove_file(old)?;
-            fs::remove_dir(stage)?;
-        } else {
-            unix::renameat_with(unix::CWD, &next, unix::CWD, &dest, RenameFlags::NOREPLACE)?;
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&self.home)?
+            .keep();
+        let result = self.publish(&stage, remove).with_context(|| {
+            format!(
+                "変更を完了できません。退避先を確認してください。{}",
+                stage.display()
+            )
+        })?;
+        if result.is_none() {
+            fs::remove_dir(&stage)?;
         }
         let after = env.inspect()?;
         ensure!(
             if remove {
-                !after.managed()
+                !exists(&self.home.join(self.name))? && !after.managed()
             } else {
                 after.configured() && after.problem.is_none()
             },
-            "変更後の状態を確認できません。再確認してください"
+            "変更後の状態を確認できません。作業先は {} です",
+            stage.display()
         );
-        Ok(())
+        Ok(result)
+    }
+
+    fn publish(&self, stage: &Path, remove: bool) -> Result<Option<PathBuf>> {
+        let dest = self.home.join(self.name);
+        let old = stage.join("previous");
+        let next = stage.join("next");
+        let move_exclusive = |from: &Path, to: &Path| {
+            unix::renameat_with(unix::CWD, from, unix::CWD, to, RenameFlags::NOREPLACE)
+        };
+        let prepared = if remove {
+            None
+        } else {
+            let mut file = File::options()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&next)?;
+            let bytes = script(&self.directory);
+            file.write_all(&bytes)?;
+            let tag = stamp(&file, self.name, &bytes)?;
+            unix::fsetxattr(&file, ATTRIBUTE, &tag, XattrFlags::CREATE)?;
+            file.sync_all()?;
+            Some(Owned {
+                name: self.name,
+                contents: bytes,
+                stamp: tag,
+            })
+        };
+        if self.managed() {
+            move_exclusive(&dest, &old)?;
+        }
+        let result = (|| -> Result<()> {
+            if self.managed() {
+                ensure!(
+                    read_profile(&old, self.name)?.1 == self.owned,
+                    "元の設定が差し替えられました"
+                );
+            }
+            if let Some(expected) = prepared {
+                let matches = |path: &Path| {
+                    read_profile(path, self.name).is_ok_and(|(_, r)| r.as_ref() == Some(&expected))
+                };
+                ensure!(matches(&next), "作成中に設定が変更されました");
+                move_exclusive(&next, &dest)?;
+                if !matches(&dest) {
+                    move_exclusive(&dest, &stage.join("unexpected"))?;
+                    anyhow::bail!("作成中に設定が変更されました");
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if self.managed() {
+                move_exclusive(&old, &dest)
+                    .with_context(|| format!("元の設定を {} に保管しました", old.display()))?;
+            }
+            return Err(error);
+        }
+        Ok(self.managed().then_some(old))
     }
 }

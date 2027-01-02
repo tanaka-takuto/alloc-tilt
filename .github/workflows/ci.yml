@@ -27,6 +27,7 @@ jobs:
           source script/release/fetch.sh
           script/release/test.sh
           cargo build --locked
+          cargo test --locked --test cli_install
 
   distribute:
     if: >-

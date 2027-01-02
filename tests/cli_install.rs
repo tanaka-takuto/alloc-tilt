@@ -3,7 +3,8 @@ mod cli_install;
 
 use std::{
     env, fs,
-    os::unix::fs::symlink,
+    io::Write,
+    os::unix::fs::{MetadataExt, symlink},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -34,14 +35,27 @@ fn isolated_settings() {
             assert_eq!(plan.managed(), action == "repair");
             assert!(!plan.configured());
             assert_eq!(plan.problem, None);
-            plan.apply(false).unwrap();
+            let backup = plan.apply(false).unwrap();
+            assert_eq!(backup.is_some(), action == "repair");
             let installed = cli_install::inspect().unwrap();
             assert!(installed.configured());
             installed.apply(false).unwrap();
         }
         "remove" => {
             assert!(plan.managed());
-            plan.apply(true).unwrap();
+            let mut editor = fs::OpenOptions::new()
+                .append(true)
+                .open(root.join(plan.name))
+                .unwrap();
+            let backup = plan.apply(true).unwrap().unwrap();
+            editor.write_all(b"# late edit").unwrap();
+            editor.sync_all().unwrap();
+            assert!(fs::read(&backup).unwrap().ends_with(b"# late edit"));
+            assert_eq!(backup.metadata().unwrap().mode() & 0o777, 0o600);
+            assert_eq!(
+                backup.parent().unwrap().metadata().unwrap().mode() & 0o777,
+                0o700
+            );
             assert!(!cli_install::inspect().unwrap().managed());
         }
         "conflict" | "invalid" => {
@@ -66,6 +80,11 @@ fn fixture() -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     let home = home(temp.path());
     fs::create_dir_all(home.join(APP).parent().unwrap()).unwrap();
+    let contents = home.join("Applications/Alloc Tilt.app/Contents");
+    fs::write(contents.join("Info.plist"), "fixture").unwrap();
+    let framework = contents.join("Frameworks/Sparkle.framework");
+    fs::create_dir_all(&framework).unwrap();
+    fs::write(framework.join("Sparkle"), "fixture").unwrap();
     fs::create_dir(home.join("bin")).unwrap();
     temp
 }
@@ -140,15 +159,42 @@ fn login_shell_tracks_replaced_bundle_and_removal() {
     fs::write(home.join(".zshrc"), "export EXISTING=kept\n").unwrap();
     settings(&home, "install");
     let exe = home.join(APP);
-    let replacement = home.join("update");
-    fs::copy(env!("CARGO_BIN_EXE_alloc-tilt"), &replacement).unwrap();
-    fs::rename(replacement, &exe).unwrap();
+    let app = home.join("Applications/Alloc Tilt.app");
+    if cfg!(sparkle) {
+        fs::rename(&app, home.join("old.app")).unwrap();
+        assert!(
+            Command::new("script/release/bundle.sh")
+                .env("SPARKLE_PUBLIC_KEY", "test-only")
+                .arg(&app)
+                .args([
+                    env!("CARGO_BIN_EXE_alloc-tilt"),
+                    "1.0.0",
+                    "test.alloc-tilt",
+                    "https://example.invalid/appcast.xml"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+    } else {
+        let replacement = home.join("update");
+        fs::copy(env!("CARGO_BIN_EXE_alloc-tilt"), &replacement).unwrap();
+        fs::rename(replacement, &exe).unwrap();
+    }
     assert_eq!(
         shell(&home, "print -r -- $EXISTING; whence -p alloc-tilt"),
         format!("kept\n{}\n", exe.display())
     );
     let help: serde_json::Value = serde_json::from_str(&shell(&home, "alloc-tilt --help")).unwrap();
     assert!(help["commands"].is_array());
+    let moved = home.join("moved.app");
+    fs::rename(&app, &moved).unwrap();
+    symlink(&moved, &app).unwrap();
+    shell(&home, "! whence alloc-tilt");
+    fs::remove_file(&app).unwrap();
+    fs::rename(moved, &app).unwrap();
+    fs::rename(app.join("Contents/Frameworks"), home.join("frameworks")).unwrap();
+    shell(&home, "! whence alloc-tilt");
     settings(&home, "remove");
     assert!(!home.join(".zlogin").exists());
     assert_eq!(
@@ -165,6 +211,10 @@ fn login_shell_tracks_replaced_bundle_and_removal() {
 fn protect_existing_files_links_and_edits() {
     let temp = fixture();
     let home = home(temp.path());
+    let frameworks = home.join("Applications/Alloc Tilt.app/Contents/Frameworks");
+    fs::rename(&frameworks, home.join("missing")).unwrap();
+    settings(&home, "conflict");
+    fs::rename(home.join("missing"), frameworks).unwrap();
     let command = home.join("bin/alloc-tilt");
     fs::write(home.join(".zshrc"), "export PATH=\"$HOME/bin:$PATH\"").unwrap();
     fs::write(&command, "mine").unwrap();
