@@ -234,6 +234,12 @@ impl Directory {
             checksum: digest(&snapshot)?,
             snapshot,
         };
+        if entry.snapshot.input.has_undated_peak()
+            && !history.iter().any(|e| e.snapshot.input.has_undated_peak())
+        {
+            self.backup_before_undated_peak(&history, &batches, &read)
+                .context("保存前の履歴をコピーできないため、保存を中止しました")?;
+        }
         self.append(
             &read,
             &format!("{:012}.json", entry.snapshot.revision),
@@ -316,6 +322,15 @@ impl Directory {
 }
 
 impl Input {
+    pub fn has_undated_peak(&self) -> bool {
+        self.data.positions.iter().any(|p| {
+            p.quote
+                .as_ref()
+                .and_then(|q| q.peak.as_ref())
+                .is_some_and(|peak| peak.date.is_empty())
+        })
+    }
+
     pub fn check_backfill_date(&self, batches: &[Batch]) -> Result<()> {
         ensure!(
             self.data.missing()
@@ -398,6 +413,16 @@ impl Input {
                             entry.snapshot.revision
                         );
                         if let Some(prior) = old_peak
+                            && prior.nav == peak.nav
+                            && prior.date.is_empty()
+                        {
+                            ensure!(
+                                peak.date.as_str() <= date,
+                                "{product} の最高値の日付は記録 #{} の価格日（{date}）以前にしてください",
+                                entry.snapshot.revision
+                            );
+                        }
+                        if let Some(prior) = old_peak
                             && checked_peaks.insert(product)
                         {
                             // A later revision on the same day can record a new
@@ -413,7 +438,7 @@ impl Input {
                             }
                             ensure!(
                                 if peak.nav == prior.nav {
-                                    peak.date == prior.date
+                                    peak.date == prior.date || prior.date.is_empty()
                                 } else {
                                     peak.nav > prior.nav
                                         && (peak.date.as_str() > date
@@ -731,6 +756,79 @@ fn schedule_history_replays_with_and_without_balances() {
             .contains("tolerance")
     );
     assert_eq!(store.load().unwrap(), [old, saved, current, next]);
+}
+
+#[test]
+fn unknown_peak_date_can_be_completed_but_not_erase_a_known_date() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let mut input = weighted_sample();
+    input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date
+        .clear();
+    let first = store.save(None, input.clone()).unwrap();
+    assert_eq!(
+        first.snapshot.report,
+        weighted_sample().evaluate(today()).unwrap()
+    );
+    let mut higher = input.clone();
+    higher.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav += 1;
+    assert!(store.save(Some(&first), higher).is_err());
+    let second = store.save(Some(&first), weighted_sample()).unwrap();
+    assert!(store.save(Some(&second), input).is_err());
+    assert_eq!(store.load().unwrap(), [first, second]);
+}
+
+#[test]
+fn filling_peak_date_respects_first_observation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let ago = |days| (today() - time::Duration::days(days)).to_string();
+    let mut i = weighted_sample();
+    let q = i.data.positions[0].quote.as_mut().unwrap();
+    q.date = ago(5);
+    q.peak.as_mut().unwrap().date.clear();
+    let first = store.save(None, i.clone()).unwrap();
+    i.data.positions[0].quote.as_mut().unwrap().date = ago(2);
+    let second = store.save(Some(&first), i.clone()).unwrap();
+    i.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(4);
+    assert!(store.save(Some(&second), i.clone()).is_err());
+    i.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(6);
+    let third = store.save(Some(&second), i).unwrap();
+    assert_eq!(store.load().unwrap(), [first, second, third]);
 }
 
 #[test]

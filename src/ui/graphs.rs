@@ -49,7 +49,7 @@ pub(super) fn composition(
                 .tooltip(overview::tip(format!("{name}　{amount}")))
                 .with_spring(
                     (if percent_unit { "ratio" } else { "amount" }, n),
-                    spring(v as f32 / total as f32, state.reduce_motion),
+                    spring(v as f32 / total as f32),
                     |d, v| d.w(relative(v.clamp(0., 1.))),
                 ),
         );
@@ -286,15 +286,10 @@ pub(super) fn swatch(n: usize) -> Div {
         .bg(rgb(color(n)))
 }
 
-pub(super) fn spring(target: f32, reduce: bool) -> gpui::SpringAnimation<f32> {
-    let spring = gpui::SpringAnimation::new(gpui::SpringConfig::new(1600., 80., 1.))
+pub(super) fn spring(target: f32) -> gpui::SpringAnimation<f32> {
+    gpui::SpringAnimation::new(gpui::SpringConfig::new(1600., 80., 1.))
         .to(target)
-        .with_epsilon(0.001);
-    if reduce {
-        spring.playback(gpui::SpringPlayback::Completed)
-    } else {
-        spring
-    }
+        .with_epsilon(0.001)
 }
 
 pub(super) fn asset_hover(

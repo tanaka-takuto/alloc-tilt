@@ -98,7 +98,12 @@ impl RenderOnce for Hint {
     }
 }
 pub struct Fields<const N: usize> {
-    inputs: [Entity<TextInput>; N],
+    pub(crate) inputs: [Entity<TextInput>; N],
+    pub original_quote: Option<Quote>,
+    pub managing: bool,
+    pub creating: bool,
+    original_name: String,
+    pub rechecked: Option<(u64, String)>,
     original_date: String,
     pub price_owner: String,
     pub confirmed_name: String,
@@ -112,6 +117,11 @@ pub struct Fields<const N: usize> {
 impl<const N: usize> Fields<N> {
     fn new(values: [String; N], cx: &mut App) -> Self {
         Self {
+            creating: false,
+            managing: false,
+            original_name: values[0].clone(),
+            rechecked: None,
+            original_quote: None,
             inputs: values.map(|s| field(s, cx)),
             original_date: String::new(),
             price_owner: String::new(),
@@ -129,16 +139,6 @@ impl<const N: usize> Fields<N> {
     }
     pub fn text(&self, index: usize, cx: &App) -> String {
         self.inputs[index].read(cx).content.to_string()
-    }
-    pub fn price_date(&self, index: usize, cx: &App) -> String {
-        let field = self.inputs[index].read(cx);
-        if field.content.is_empty() {
-            return String::new();
-        }
-        field
-            .edited_on
-            .clone()
-            .unwrap_or_else(|| self.original_date.clone())
     }
     fn read(&self, cx: &App) -> [String; N] {
         self.inputs
@@ -163,8 +163,8 @@ impl<const N: usize> Fields<N> {
                         "過去最高値 ATH（円）" => {
                             Some("現在値と同じ基準で、過去に付けた最高値を入力します。")
                         }
-                        "現在値（円）" => {
-                            Some("下落率に使う商品価格です。入力すると今日の日付が付きます。")
+                        "基準価額（円）" => {
+                            Some("変更した価格には保有資産の確認日を使います。")
                         }
                         _ => None,
                     };
@@ -191,6 +191,92 @@ impl<const N: usize> Fields<N> {
     }
 }
 impl Fields<7> {
+    pub fn quote(&self, day: &str, cx: &App) -> Result<Option<Quote>> {
+        let [_, _, nav, source, ath, date, peak_source] = self.read(cx);
+        if nav.is_empty() && ath.is_empty() && date.is_empty() {
+            ensure!(
+                source.is_empty(),
+                "基準価額を入力するか、価格を元に戻してください"
+            );
+            return Ok(None);
+        }
+        let nav = nav.parse::<u64>().context("基準価額は整数です")?;
+        ensure!((1..=MAX).contains(&nav), "基準価額を確認してください");
+        let confirmed = self.rechecked.as_ref().filter(|(value, _)| *value == nav);
+        let unchanged = confirmed.is_none()
+            && self.original_quote.as_ref().is_some_and(|q| q.nav == nav)
+            && !source.is_empty();
+        let day = if unchanged {
+            self.original_date.clone()
+        } else {
+            confirmed.map_or_else(|| day.to_owned(), |(_, date)| date.clone())
+        };
+        let source = if unchanged {
+            source
+        } else {
+            "手入力".into()
+        };
+        let peak = if ath.is_empty() && date.is_empty() {
+            ensure!(
+                peak_source.is_empty(),
+                "最高値を入力するか、価格を元に戻してください"
+            );
+            None
+        } else {
+            let high = ath.parse::<u64>().context("最高値は整数です")?;
+            ensure!((1..=MAX).contains(&high), "最高値を確認してください");
+            if nav > high {
+                ensure!(
+                    self.original_quote
+                        .as_ref()
+                        .and_then(|q| q.peak.as_ref())
+                        .is_some_and(|p| p.nav == high && p.date == date)
+                        && !peak_source.is_empty(),
+                    "最高値が基準価額を下回っています"
+                );
+                Some(Peak {
+                    nav,
+                    date: day.clone(),
+                    source: source.clone(),
+                })
+            } else {
+                let same = self
+                    .original_quote
+                    .as_ref()
+                    .and_then(|q| q.peak.as_ref())
+                    .is_some_and(|p| p.nav == high && p.date == date);
+                Some(Peak {
+                    nav: high,
+                    date,
+                    source: if same && !peak_source.is_empty() {
+                        peak_source
+                    } else {
+                        "手入力".into()
+                    },
+                })
+            }
+        };
+        Ok(Some(Quote {
+            nav,
+            date: day,
+            source,
+            peak,
+        }))
+    }
+    pub fn reset_quote(&mut self, cx: &mut App) {
+        self.clear_quote(cx);
+        if let Some(q) = &self.original_quote {
+            self.original_date = q.date.clone();
+            self.price_owner = self.original_name.clone();
+            self.inputs[2] = field(q.nav.to_string(), cx);
+            self.inputs[3] = field(q.source.clone(), cx);
+            if let Some(p) = &q.peak {
+                self.inputs[4] = field(p.nav.to_string(), cx);
+                self.inputs[5] = field(p.date.clone(), cx);
+                self.inputs[6] = field(p.source.clone(), cx);
+            }
+        }
+    }
     pub fn renamed_quote(&self, cx: &App) -> bool {
         !self.price_owner.is_empty()
             && self.confirmed_name != self.text(0, cx)
@@ -218,6 +304,7 @@ impl Fields<7> {
         for f in &mut self.inputs[2..] {
             *f = field(String::new(), cx)
         }
+        self.rechecked = None;
         self.original_date.clear();
         self.price_owner.clear();
         self.confirmed_name.clear();
@@ -233,6 +320,7 @@ impl PointFields {
     }
 }
 pub struct Form {
+    original_balances: Vec<(String, String)>,
     pub first: Option<Fields<1>>,
     pub points: Vec<PointFields>,
     pub scroll: gpui::ScrollHandle,
@@ -267,7 +355,107 @@ pub(crate) fn reveal_input<'a>(
     scroll.set_offset(offset);
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn peak_is_derived_from_the_draft_and_reversible(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut input = crate::fixtures::weighted_sample();
+        let yesterday = (today() - time::Duration::days(1)).to_string();
+        input.data.date = yesterday.clone();
+        let mut form = Form::new(Some(&input), cx);
+        let row = &mut form.products[0];
+        row.inputs[2].update(cx, |v, _| v.content = "18000".into());
+        let q = row.quote(&yesterday, cx).unwrap().unwrap();
+        let peak = q.peak.unwrap();
+        assert_eq!(
+            (peak.nav, peak.date, peak.source),
+            (18000, yesterday.clone(), "手入力".into())
+        );
+        row.inputs[2].update(cx, |v, _| v.content = "11500".into());
+        assert_eq!(
+            row.quote(&yesterday, cx).unwrap().unwrap().peak,
+            input.data.positions[0].quote.as_ref().unwrap().peak
+        );
+        row.reset_quote(cx);
+        assert_eq!(
+            row.quote(&yesterday, cx).unwrap(),
+            input.data.positions[0].quote
+        );
+        row.clear_quote(cx);
+        row.inputs[2].update(cx, |v, _| v.content = "18000".into());
+        assert!(row.quote(&yesterday, cx).unwrap().unwrap().peak.is_none());
+        row.inputs[4].update(cx, |v, _| v.content = "9000".into());
+        row.inputs[5].update(cx, |v, _| v.content = "2099-01-01".into());
+        assert!(row.quote(&yesterday, cx).is_err());
+        row.inputs[5].update(cx, |v, _| v.content = "".into());
+        row.inputs[4].update(cx, |v, _| v.content = "20000".into());
+        assert!(
+            row.quote(&yesterday, cx)
+                .unwrap()
+                .unwrap()
+                .peak
+                .unwrap()
+                .date
+                .is_empty()
+        );
+    })
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn confirmation_is_for_one_price_day(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut input = crate::fixtures::weighted_sample();
+        let old = (today() - time::Duration::days(8)).to_string();
+        let q = input.data.positions[0].quote.as_mut().unwrap();
+        q.date = (today() - time::Duration::days(9)).to_string();
+        let nav = q.nav;
+        let mut form = Form::new(Some(&input), cx);
+        form.products[0].rechecked = Some((nav, old.clone()));
+        let changed = form.read(cx).unwrap();
+        assert_eq!(changed.data.positions[0].quote.as_ref().unwrap().date, old);
+        assert!(changed.evaluate(today()).unwrap().is_none());
+        form.account.inputs[0].update(cx, |v, _| v.content = "0200000".into());
+        assert_eq!(form.balance_source(cx), input.data.source);
+        form.products[0].inputs[1].update(cx, |v, _| v.content = "123".into());
+        assert_eq!(form.read(cx).unwrap().data.source, "手入力");
+        form.products[0].inputs[4].update(cx, |v, _| v.content = "".into());
+        form.products[0].inputs[5].update(cx, |v, _| v.content = "".into());
+        assert!(form.read(cx).is_err());
+        form.products[0].reset_quote(cx);
+        form.add_product(form.assets[0].id(), cx);
+        let p = form.products.last().unwrap();
+        p.inputs[0].update(cx, |v, _| v.content = "追加中".into());
+        p.inputs[1].update(cx, |v, _| v.content = "123".into());
+        assert!(
+            form.read(cx)
+                .unwrap_err()
+                .to_string()
+                .contains("追加を完了")
+        );
+    })
+}
+
 impl Form {
+    pub fn advance(&self, w: &mut gpui::Window, cx: &mut App) -> bool {
+        let fields =
+            std::iter::once(&self.account.inputs[0]).chain(self.assets.iter().flat_map(|a| {
+                self.products
+                    .iter()
+                    .filter(move |p| p.selected == Some(a.id()))
+                    .flat_map(|p| p.inputs[usize::from(!p.managing)..=1].iter())
+            }));
+        let mut next = false;
+        for e in fields {
+            if next {
+                e.update(cx, |v, cx| v.focus_selected(w, cx));
+                return true;
+            }
+            let v = e.read(cx);
+            next = v.focus_handle(cx).is_focused(w) && !v.composing();
+        }
+        next
+    }
     pub fn focus_amount(&self, index: usize, w: &mut gpui::Window, cx: &mut App) {
         let amount = if index == 0 {
             self.first.as_ref().unwrap()
@@ -277,9 +465,11 @@ impl Form {
         w.focus(&amount.inputs[0].read(cx).focus_handle(cx), cx);
     }
     pub fn focus_first(&self, holdings: bool, w: &mut gpui::Window, cx: &mut App) {
-        let focus = self.account.inputs[if holdings { 0 } else { 3 }]
-            .read(cx)
-            .focus_handle(cx);
+        if holdings {
+            self.account.inputs[0].update(cx, |v, cx| v.focus_selected(w, cx));
+            return;
+        }
+        let focus = self.account.inputs[3].read(cx).focus_handle(cx);
         w.focus(&focus, cx);
     }
     pub fn has_visible_focus(&self, holdings: bool, w: &gpui::Window, cx: &App) -> bool {
@@ -287,9 +477,9 @@ impl Form {
         if holdings {
             self.account.inputs[..3].iter().any(focused)
                 || self.products.iter().any(|p| {
-                    p.inputs[..if p.expanded { 7 } else { 2 }]
-                        .iter()
-                        .any(focused)
+                    focused(&p.inputs[1])
+                        || p.managing && focused(&p.inputs[0])
+                        || p.expanded && [2, 4, 5].iter().any(|&i| focused(&p.inputs[i]))
                 })
         } else {
             self.account.inputs[3..].iter().any(focused)
@@ -320,6 +510,7 @@ impl Form {
 
     pub fn new(i: Option<&Input>, cx: &mut App) -> Self {
         let mut form = Self {
+            original_balances: vec![],
             first: None,
             points: vec![],
             scroll: Default::default(),
@@ -421,6 +612,7 @@ impl Form {
                 if q.is_some() {
                     row.price_owner = p.name.clone();
                 }
+                row.original_quote = q.cloned();
                 row.original_date = q.map(|q| q.date.clone()).unwrap_or_default();
                 row.selected = form
                     .assets
@@ -431,6 +623,11 @@ impl Form {
             }
         } else {
             form.add_asset(cx);
+        }
+        form.original_balances = form.balances(cx);
+        form.account.inputs[0].update(cx, |v, _| v.yen = true);
+        for p in &form.products {
+            p.inputs[1].update(cx, |v, _| v.yen = true)
         }
         form
     }
@@ -485,6 +682,9 @@ impl Form {
     pub fn add_product(&mut self, id: gpui::EntityId, cx: &mut App) {
         let mut p = Fields::new(Default::default(), cx);
         p.selected = Some(id);
+        p.inputs[1].update(cx, |v, _| v.yen = true);
+        p.managing = true;
+        p.creating = true;
         self.products.push(p)
     }
     pub fn asset_name(&self, id: Option<gpui::EntityId>, cx: &App) -> Option<String> {
@@ -596,14 +796,32 @@ impl Form {
             data: Data::absent(),
         })
     }
+    fn balances(&self, cx: &App) -> Vec<(String, String)> {
+        let amount = |raw: String| raw.parse::<u64>().map(|v| v.to_string()).unwrap_or(raw);
+        std::iter::once((amount(self.account.text(0, cx)), self.account.text(1, cx)))
+            .chain(
+                self.products
+                    .iter()
+                    .map(|p| (p.text(0, cx), amount(p.text(1, cx)))),
+            )
+            .collect()
+    }
+    pub fn balance_source(&self, cx: &App) -> String {
+        let source = self.account.text(2, cx);
+        if source.is_empty() || self.balances(cx) != self.original_balances {
+            "手入力".into()
+        } else {
+            source
+        }
+    }
     pub fn read(&self, cx: &App) -> Result<Input> {
-        let [cash, date, source, _, _, _, _] = self.account.read(cx);
+        let [cash, date, ..] = self.account.read(cx);
         let mut data = Data {
             cash: cash
                 .parse()
                 .map_err(|_| anyhow::anyhow!("現金は0以上の整数です"))?,
             date,
-            source,
+            source: self.balance_source(cx),
             markets: vec![],
             holdings: vec![],
             positions: vec![],
@@ -611,38 +829,21 @@ impl Form {
         let mut plan = self.allocation(cx)?.plan;
         for (n, row) in self.products.iter().enumerate() {
             let number = n + 1;
-            let [name, value, nav, source, ath, ath_date, ath_source] = row.read(cx);
+            let [name, value, ..] = row.read(cx);
+            ensure!(
+                !row.creating,
+                "商品 {number}「{name}」の追加を完了するか、取り消してください"
+            );
             ensure!(
                 !row.renamed_quote(cx),
                 "商品 {number} の名前が変わりました。価格を引き継ぐか選択してください"
             );
-            let date = row.price_date(2, cx);
+            let quote = row
+                .quote(&data.date, cx)
+                .with_context(|| format!("商品 {number}「{name}」"))?;
             let asset = self
                 .asset_name(row.selected, cx)
                 .with_context(|| format!("商品 {number} の所属資産を選択してください"))?;
-            let peak = if ath.is_empty() && ath_date.is_empty() && ath_source.is_empty() {
-                None
-            } else {
-                Some(Peak {
-                    nav: ath
-                        .parse()
-                        .with_context(|| format!("商品 {number} の最高値は整数です"))?,
-                    date: ath_date,
-                    source: ath_source,
-                })
-            };
-            let quote = if nav.is_empty() && source.is_empty() && peak.is_none() {
-                None
-            } else {
-                Some(Quote {
-                    nav: nav
-                        .parse()
-                        .with_context(|| format!("商品 {number} の現在値は整数です"))?,
-                    date,
-                    source,
-                    peak,
-                })
-            };
             data.positions.push(Position {
                 product: name.clone(),
                 value: value
@@ -715,7 +916,6 @@ fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
         assert_eq!(renamed.data.positions[0].quote.as_ref().unwrap().date, old);
         form.products[0].inputs[1].update(cx, |f, _| {
             f.content = "12345".into();
-            f.edited_on = Some(today().to_string());
         });
         assert_eq!(
             form.read(cx).unwrap().data.positions[0]
@@ -727,7 +927,6 @@ fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
         );
         form.products[0].inputs[2].update(cx, |f, _| {
             f.content = "7900".into();
-            f.edited_on = Some(today().to_string());
         });
         assert_eq!(
             form.read(cx).unwrap().data.positions[0]
@@ -796,8 +995,8 @@ impl Form {
         }
         for row in &self.products {
             v.extend(row.read(cx));
-            v.push(row.price_date(2, cx));
-            v.push(format!("{:?}", row.selected));
+
+            v.push(format!("{:?}-{:?}", row.selected, row.rechecked));
         }
         v
     }

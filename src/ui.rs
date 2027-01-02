@@ -1,9 +1,10 @@
-use gpui::AnimationExt;
+use gpui::{AnimationExt, Focusable};
 mod allocation_plot;
 mod backfill;
 mod contribution;
 mod crash;
 mod graphs;
+mod holdings;
 mod icon;
 mod overview;
 mod terminal;
@@ -55,6 +56,9 @@ struct Session {
     conflict: bool,
     validating: bool,
     validating_allocation: bool,
+    change_page: usize,
+    product_validation: Option<usize>,
+    focus_product: Option<(usize, usize)>,
     focus_amount: Option<usize>,
     viewport: Option<gpui::Size<gpui::Pixels>>,
     discard: bool,
@@ -64,6 +68,7 @@ struct Session {
     displayed_error: String,
     reveal_on_entry: bool,
     was_dirty: bool,
+    last_holdings: Vec<String>,
     mouse_down: bool,
     show_names: bool,
     refocus: bool,
@@ -76,8 +81,8 @@ struct Session {
     ring_asset: Option<usize>,
     hover_point: Option<usize>,
     saved_revision: Option<usize>,
-    reduce_motion: bool,
     navigation_focus: Option<gpui::FocusHandle>,
+    holdings_focus: Option<gpui::FocusHandle>,
 }
 fn stack() -> Div {
     div().flex().flex_col().gap_3().flex_shrink_0()
@@ -114,14 +119,7 @@ fn allocation_status(sum: u64, incomplete: bool) -> String {
     text
 }
 fn money(n: u64) -> String {
-    let mut out = String::new();
-    for (i, c) in n.to_string().chars().rev().enumerate() {
-        if i > 0 && i % 3 == 0 {
-            out.insert(0, ',')
-        }
-        out.insert(0, c)
-    }
-    out + " 円"
+    format!("{} 円", crate::field::grouped(n))
 }
 fn asset_label(index: usize, name: &str) -> String {
     if index == 0 || name == format!("資産 {index}") {
@@ -215,12 +213,13 @@ fn button(
     label: impl Into<SharedString>,
     cx: &mut Context<Dashboard>,
     action: impl Fn(&mut Dashboard, &mut Context<Dashboard>) -> Result<()> + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<Div> {
     let label = label.into();
     let destructive = label.contains("外す") || label.contains("削除") || label.contains("破棄");
     let primary = matches!(
         label.as_ref(),
         "計算して確認"
+            | "追加を完了"
             | "履歴に保存"
             | "アセットアロケーション設定へ"
             | "リバランスへ →"
@@ -253,7 +252,14 @@ fn button(
         .when(
             matches!(
                 label.as_ref(),
-                "保有資産へ →" | "リバランスへ →" | "アセットアロケーション設定へ" | "再読み込み"
+                "保有資産へ →"
+                    | "リバランスへ →"
+                    | "アセットアロケーション設定へ"
+                    | "再読み込み"
+                    | "計算して確認"
+                    | "履歴に保存"
+                    | "入力に戻る"
+                    | "キャンセル"
             ),
             |d| {
                 d.focusable()
@@ -268,6 +274,7 @@ fn button(
                     return;
                 }
                 this.error.clear();
+                this.state.product_validation = None;
                 this.state.validating = false;
                 this.state.validating_allocation = false;
                 // Buttons can leave the name field focused even after closing the quote editor.
@@ -279,6 +286,16 @@ fn button(
                 let previous = std::mem::discriminant(&this.page);
                 if let Err(e) = action(this, cx) {
                     this.error = format!("{e:#}")
+                } else if let Some((n, i)) = this.state.focus_product.take() {
+                    this.form.products[n].inputs[i]
+                        .update(cx, |v, cx| v.focus_selected(window, cx));
+                    this.state.reveal_on_entry = true;
+                } else if matches!(this.page, Page::Holdings)
+                    && std::mem::take(&mut this.state.refocus)
+                {
+                    if let Some(root) = &this.state.holdings_focus {
+                        window.focus(root, cx)
+                    }
                 } else if let Some(index) = this.state.focus_amount {
                     this.form.focus_amount(index, window, cx);
                 } else if previous != std::mem::discriminant(&this.page)
@@ -320,7 +337,6 @@ impl Dashboard {
         self.form = Form::new(self.history.last().map(|e| &e.snapshot.input), cx);
         self.state = Session {
             batches,
-            reduce_motion: self.state.reduce_motion,
             manual: self.state.manual.take(),
             review: self.state.review.take(),
             path: store.path().to_owned(),
@@ -514,7 +530,6 @@ impl Dashboard {
     fn slider(&self, n: usize, cx: &mut Context<Self>) -> Div {
         use gpui::{MouseButton, MouseMoveEvent};
         let selected = self.form.assets[n].sensitivity;
-        let reduce = self.state.reduce_motion;
         let track = div()
             .flex()
             .w_full()
@@ -585,7 +600,7 @@ impl Dashboard {
                                     .bg(rgb(if active { 0x087467 } else { 0x789696 }))
                                     .with_spring(
                                         ("knob", n * 5 + (step * 2.) as usize),
-                                        graphs::spring(if active { 18. } else { 9. }, reduce),
+                                        graphs::spring(if active { 18. } else { 9. }),
                                         |d, v| d.size(px(v.clamp(8., 19.))),
                                     ),
                             )
@@ -713,10 +728,7 @@ impl Dashboard {
                                         .debug_selector(move || format!("動的配分 {n}"))
                                         .with_spring(
                                             ("target-ratio", n),
-                                            graphs::spring(
-                                                row.target_bp as f32 / FULL as f32,
-                                                self.state.reduce_motion,
-                                            ),
+                                            graphs::spring(row.target_bp as f32 / FULL as f32),
                                             |d, f| d.w(relative(f.clamp(0., 1.))),
                                         ),
                                 ),
@@ -847,9 +859,7 @@ impl Dashboard {
             line()
                 .justify_between()
                 .child(muted("現金と商品の合計"))
-                .child(title(
-                    total.map(money).unwrap_or_else(|| "金額を確認".into()),
-                )),
+                .child(title(total.map(money).unwrap_or_else(|| "入力中".into()))),
         );
         if let Some(total) = total.filter(|t| {
             *t > 0
@@ -859,8 +869,6 @@ impl Dashboard {
                     == Some(*t)
         }) {
             panel = panel.child(graphs::composition(&items, total, false, &self.state, cx));
-        } else {
-            panel = panel.child(muted("合計が正のときに内訳を表示します"));
         }
         let mut list = line()
             .gap_2()
@@ -905,207 +913,6 @@ impl Dashboard {
             .filter(|p| p.selected == Some(id))
             .try_fold(0u64, |sum, p| sum.checked_add(p.text(1, cx).parse().ok()?))
     }
-    fn holdings(&self, cx: &mut Context<Self>) -> Div {
-        if !self.has_assets(cx) {
-            return card()
-                .child(title("先に資産を設定してください"))
-                .child(line().child(button(
-                    "アセットアロケーション設定へ",
-                    cx,
-                    |s, cx| {
-                        s.navigate(1, cx);
-                        Ok(())
-                    },
-                )));
-        }
-        let mut view = stack()
-            .child(line().child(graphs::swatch(0)).child(title("現金と確認日")))
-            .child(self.form.account.render(
-                &self.form.scroll,
-                [
-                    "現金残高（円）",
-                    "確認日（YYYY-MM-DD）",
-                    "保有状況の取得元",
-                    "",
-                    "",
-                    "",
-                    "",
-                ],
-            ));
-        for (idx, a) in self.form.assets.iter().enumerate() {
-            let id = a.id();
-            let name = a.text(0, cx);
-            let items = || {
-                self.form
-                    .products
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| f.selected == Some(id))
-            };
-            if name.trim().is_empty() && items().next().is_none() {
-                continue;
-            }
-            let sum = self.holding_sum(id, cx);
-            let name = asset_label(
-                idx + 1,
-                if name.trim().is_empty() {
-                    "名称未設定"
-                } else {
-                    &name
-                },
-            );
-            let mut group = card().id(("asset-group", idx)).child(
-                line()
-                    .justify_between()
-                    .child(graphs::swatch(idx + 1))
-                    .child(
-                        div()
-                            .id(("holding-name", idx))
-                            .flex_1()
-                            .min_w(px(140.))
-                            .when(!self.state.show_names, |d| d.truncate())
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(name.clone())
-                            .tooltip(overview::tip(name)),
-                    )
-                    .child(
-                        title(sum.map(money).unwrap_or_else(|| "入力中".into()))
-                            .text_color(rgb(0x09675e)),
-                    ),
-            );
-            for (n, f) in items() {
-                let k = n + 1;
-                let mut tools = line()
-                    .child(button(
-                        if f.expanded {
-                            "▾ 価格を閉じる"
-                        } else if f.text(4, cx).is_empty() {
-                            "▸ 価格・ATH（試算用・任意）"
-                        } else {
-                            "▸ 価格・ATHを編集"
-                        },
-                        cx,
-                        move |s, _| {
-                            s.form.products[n].expanded = !s.form.products[n].expanded;
-                            s.state.refocus = !s.form.products[n].expanded;
-                            Ok(())
-                        },
-                    ))
-                    .child(button(
-                        format!("商品 {k} の所属を変更"),
-                        cx,
-                        move |s, _| {
-                            s.form.products[n].picking = !s.form.products[n].picking;
-                            Ok(())
-                        },
-                    ))
-                    .child(button(
-                        format!("商品 {k} を外す…"),
-                        cx,
-                        move |s, _| {
-                            s.form.products[n].removing = !s.form.products[n].removing;
-                            Ok(())
-                        },
-                    ));
-                if f.removing {
-                    tools = tools.child(button(
-                        format!("商品 {k} の削除を確定"),
-                        cx,
-                        move |s, _| {
-                            s.form.products.remove(n);
-                            s.state.refocus = true;
-                            Ok(())
-                        },
-                    ))
-                }
-                if f.picking {
-                    for (j, b) in self.form.assets.iter().enumerate() {
-                        let target = b.id();
-                        let name = b.text(0, cx);
-                        if name.trim().is_empty() {
-                            continue;
-                        }
-                        tools = tools.child(button(
-                            format!("資産 {}　{name}", j + 1),
-                            cx,
-                            move |s, _| {
-                                s.form.products[n].selected = Some(target);
-                                s.form.products[n].picking = false;
-                                Ok(())
-                            },
-                        ))
-                    }
-                }
-                group = group.child(
-                    stack()
-                        .id(("product", n))
-                        .border_t_1()
-                        .border_color(rgb(0xe4ebec))
-                        .pt_2()
-                        .child(f.render(
-                            &self.form.scroll,
-                            ["商品名", "現在評価額（円）", "", "", "", "", ""],
-                        ))
-                        .when(f.renamed_quote(cx), |d| {
-                            d.child(
-                                line()
-                                    .child(format!("「{}」の価格を引き継ぎますか？", f.price_owner))
-                                    .child(button(
-                                        "同じ商品として引き継ぐ",
-                                        cx,
-                                        move |s, cx| {
-                                            let p = &mut s.form.products[n];
-                                            p.confirmed_name = p.text(0, cx);
-                                            Ok(())
-                                        },
-                                    ))
-                                    .child(button("価格欄を空にする", cx, move |s, cx| {
-                                        s.form.products[n].clear_quote(cx);
-                                        s.state.refocus = true;
-                                        Ok(())
-                                    })),
-                            )
-                        })
-                        .child(tools)
-                        .when(f.expanded, |d| {
-                            d.child(f.render(
-                                &self.form.scroll,
-                                [
-                                    "",
-                                    "",
-                                    "現在値（円）",
-                                    "現在値の取得元",
-                                    "過去最高値 ATH（円）",
-                                    "最高値の日付（YYYY-MM-DD）",
-                                    "最高値の取得元",
-                                ],
-                            ))
-                            .child(muted(price_day("現在値", f.price_date(2, cx))))
-                        }),
-                );
-            }
-            view = view.child(group.child(line().child(button(
-                "＋ 商品を追加",
-                cx,
-                move |s, cx| {
-                    s.form.add_product(id, cx);
-                    Ok(())
-                },
-            ))))
-        }
-        view
-    }
-}
-fn price_day(label: &str, date: String) -> String {
-    format!(
-        "{label}の日付（自動）　{}",
-        if date.is_empty() {
-            "入力待ち"
-        } else {
-            &date
-        }
-    )
 }
 fn prior(history: &[Entry], revision: usize) -> Option<&Input> {
     revision
@@ -1406,7 +1213,11 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                                 .child(muted(format!(
                                     "最高値 {}（{}・{}）",
                                     money(peak.nav),
-                                    peak.date,
+                                    if peak.date.is_empty() {
+                                        "日付不明"
+                                    } else {
+                                        &peak.date
+                                    },
                                     peak.source
                                 )))
                                 .child(muted(format!(
@@ -1537,7 +1348,21 @@ impl Dashboard {
             }
         };
     }
-    fn reveal_tab_target(&self, w: &Window, cx: &App) {
+    fn reveal_tab_target(&self, w: &mut Window, cx: &mut App) {
+        if matches!(self.page, Page::Holdings) {
+            let inputs = std::iter::once(&self.form.account.inputs[0]).chain(
+                self.form
+                    .products
+                    .iter()
+                    .flat_map(|p| [&p.inputs[1], &p.inputs[2], &p.inputs[4]]),
+            );
+            if let Some(e) = inputs
+                .into_iter()
+                .find(|e| e.read(cx).focus_handle(cx).is_focused(w))
+            {
+                e.update(cx, |v, cx| v.focus_selected(w, cx))
+            }
+        }
         if matches!(self.page, Page::Start | Page::Rebalance) {
             // Both pages keep their tab stops above the scrollable report.
             self.state.dashboard_scroll.set_offset(Default::default());
@@ -1765,9 +1590,20 @@ impl Render for Dashboard {
         for row in &mut self.form.products {
             row.track_quote(row.editing_name(window, cx), cx)
         }
+        if let Some(n) = self.state.product_validation {
+            self.error = self.product_error(n, cx).unwrap_or_default();
+            if self.error.is_empty() {
+                self.state.product_validation = None;
+            }
+        }
         let compact = window.viewport_size().width < px(900.);
         let narrow = window.viewport_size().width < px(1030.);
-        let dirty = self.state.conflict || self.form.values(cx) != self.state.original;
+        let values = self.form.values(cx);
+        let dirty = self.state.conflict || values != self.state.original;
+        if matches!(self.page, Page::Holdings) && values != self.state.last_holdings {
+            self.state.last_holdings = values;
+            self.state.reveal_on_entry = true;
+        }
         crate::update::protect_draft(
             dirty
                 || self.state.manual.is_some()
@@ -1864,13 +1700,48 @@ impl Render for Dashboard {
             Page::Unavailable => 7,
             Page::Crash(_) => 8,
         };
+        let shortcuts = matches!(
+            self.page,
+            Page::Start | Page::Edit | Page::Holdings | Page::Rebalance
+        ) && !self.state.read_failed
+            && !self.state.discard;
+        let scroll_page = matches!(active, 0 | 3);
         let mut nav = line().child(
             title(if active == 1 {
                 "配分設定"
             } else {
                 LABELS[active]
             })
-            .when(editing, |t| t.min_w(px(140.)).flex_shrink_0()),
+            .when(editing, |t| t.min_w(px(140.)).flex_shrink_0())
+            .id("page-title")
+            .when(shortcuts, |d| {
+                let mut hints = Vec::new();
+                if active != 3 {
+                    hints.push(if self.state.show_names {
+                        "⌘/ 詳細を閉じる"
+                    } else {
+                        "⌘/ 名前と説明"
+                    });
+                }
+                hints.push(
+                    if scroll_page
+                        || self
+                            .state
+                            .plot
+                            .focus
+                            .as_ref()
+                            .is_some_and(|f| f.is_focused(window))
+                    {
+                        "PgUp / PgDn　画面"
+                    } else {
+                        "PgUp / PgDn　内訳"
+                    },
+                );
+                if active == 1 {
+                    hints.push("⌘G 基本配分グラフ");
+                }
+                d.tooltip(overview::tip(hints.join("\n")))
+            }),
         );
         if let Some(revision) = self.state.saved_revision
             && active == 0
@@ -2137,11 +2008,26 @@ impl Render for Dashboard {
                     });
                 (
                     2,
-                    r.as_ref()
-                        .map(|r| {
-                            detail(i, r, narrow, self.history.last().map(|e| &e.snapshot.input))
-                        })
-                        .unwrap_or_else(|| allocation_summary(i)),
+                    stack()
+                        .when(i.has_undated_peak() && !self.history.iter().any(|e| e.snapshot.input.has_undated_peak()), |d|
+                            d.child(div().p_2().bg(rgb(0xffe9dc)).child("最高値の日付が空欄です。保存すると旧版では履歴を開けません。保存前の履歴を履歴フォルダ内の .before-undated-peak-… に自動でコピーします。")))
+                        .children(
+                            self.peak_updates(cx)
+                                .into_iter()
+                                .map(|msg| div().p_2().bg(rgb(0xe0f3ea)).child(msg)),
+                        )
+                        .child(
+                            r.as_ref()
+                                .map(|r| {
+                                    detail(
+                                        i,
+                                        r,
+                                        narrow,
+                                        self.history.last().map(|e| &e.snapshot.input),
+                                    )
+                                })
+                                .unwrap_or_else(|| allocation_summary(i)),
+                        ),
                 )
             }
             Page::Detail(n) => {
@@ -2170,17 +2056,16 @@ impl Render for Dashboard {
                 self.history_view(cx)
             }
         };
-        let shortcuts = matches!(
-            self.page,
-            Page::Start | Page::Edit | Page::Holdings | Page::Rebalance
-        ) && !self.state.read_failed
-            && !self.state.discard;
-        let scroll_page = matches!(active, 0 | 3);
-        let focus_navigation = shortcuts && (scroll_page || active == 2 && !self.has_assets(cx));
-        let focus = self
-            .state
-            .navigation_focus
-            .get_or_insert_with(|| cx.focus_handle());
+        let focus_navigation = matches!(self.page, Page::Preview(..))
+            || shortcuts && (scroll_page || active == 2 && !self.has_assets(cx));
+        // The previous frame may still include the editor's focused input.
+        // Keep it outside the dashboard's focus subtree across page transitions.
+        let focus = if active == 2 {
+            &mut self.state.holdings_focus
+        } else {
+            &mut self.state.navigation_focus
+        }
+        .get_or_insert_with(|| cx.focus_handle());
         if focus_navigation && !focus.contains_focused(window, cx) {
             window.focus(focus, cx);
         }
@@ -2244,63 +2129,13 @@ impl Render for Dashboard {
                     );
             }
         }
-        if shortcuts && active == 3 {
-            side = side.child(muted("PgUp / PgDn　画面").p_2());
-        } else if shortcuts {
-            side = side
-                .child(
-                    muted(if self.state.show_names {
-                        "⌘/ 詳細を閉じる"
-                    } else {
-                        "⌘/ 名前と説明"
-                    })
-                    .p_2(),
-                )
-                .child(
-                    muted(
-                        if active == 0
-                            || self
-                                .state
-                                .plot
-                                .focus
-                                .as_ref()
-                                .is_some_and(|f| f.is_focused(window))
-                        {
-                            "PgUp / PgDn　画面"
-                        } else {
-                            "PgUp / PgDn　内訳"
-                        },
-                    )
-                    .px_2(),
-                )
-                .child(
-                    div()
-                        .id("motion")
-                        .cursor_pointer()
-                        .rounded_md()
-                        .p_2()
-                        .hover(|d| d.bg(rgb(0xd4e7e6)))
-                        .child(muted(if self.state.reduce_motion || cx.reduce_motion() {
-                            "⌘. 動きの抑制 ON"
-                        } else {
-                            "⌘. 動きを抑える"
-                        }))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.state.reduce_motion = !s.state.reduce_motion;
-                            cx.notify()
-                        })),
-                );
-        }
-        if shortcuts && active == 1 {
-            side = side.child(muted("⌘G 基本配分グラフ").p_2());
-        }
         div()
             .size_full()
             .flex()
             .bg(rgb(0xf9fbfc))
             .text_color(rgb(0x17323a))
             .text_size(px(15.))
-            .when(focus_navigation, |d| d.track_focus(focus))
+            .when(focus_navigation || active==2, |d| d.track_focus(focus))
             .when(focus_navigation || editing, |d| d
                 .on_action(cx.listener(|s,_:&crate::field::Tab,w,cx|{
                     w.focus_next(cx);
@@ -2316,6 +2151,7 @@ impl Render for Dashboard {
             .capture_any_mouse_up(cx.listener(|s,e: &gpui::MouseUpEvent,_,_| { if e.button == gpui::MouseButton::Left {s.state.mouse_down=false;} }))
             .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|s,_,_,_|s.state.mouse_down=false))
             .when(shortcuts, |d| d.capture_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
+                if active==2 && e.keystroke.key=="enter" && !e.is_held && e.keystroke.modifiers==gpui::Modifiers::default() && s.form.advance(w,cx){s.state.reveal_on_entry=true;cx.notify();cx.stop_propagation();return;}
                 if !s.state.mouse_down && e.keystroke.modifiers == gpui::Modifiers::default() && matches!(e.keystroke.key.as_str(),"pageup"|"pagedown") {
                     if scroll_page && let Some(root)=&s.state.navigation_focus {
                         w.focus(root,cx);
@@ -2330,7 +2166,6 @@ impl Render for Dashboard {
                     "2" => 1,
                     "3" => 2,
                     "g" if active==1=>{w.focus(s.state.plot.focus.as_ref().unwrap(),cx);s.state.plot.reveal(&s.form.scroll,w);cx.notify();cx.stop_propagation();return;},
-                    "." if active!=3 => {s.state.reduce_motion = !s.state.reduce_motion;cx.stop_propagation();cx.notify();return;} ,
                     "/" if active!=3 => { s.state.show_names = !s.state.show_names; s.state.reveal_on_entry=true; cx.stop_propagation(); cx.notify(); return; },
                     _ => return,
                 };
@@ -2629,6 +2464,7 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
             .is_some()
     );
     click(cx, "保有資産");
+    click(cx, "設定操作 1");
     click(cx, "商品 1 の所属を変更");
     click(cx, "資産 1　海の株式");
     for label in [
@@ -2708,7 +2544,7 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
     click(cx, "現金残高（円）");
     cx.simulate_resize(gpui::size(px(720.), px(600.)));
     cx.run_until_parked();
-    click(cx, "▸ 価格・ATHを編集");
+    click(cx, "価格操作 1");
     click(cx, "現金残高（円）");
     for _ in 0..10 {
         cx.simulate_keystrokes("tab");
@@ -2718,6 +2554,7 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
     view.update(cx, |s, cx| {
         s.form = Form::new(Some(&sample()), cx);
         s.form.products.truncate(1);
+        s.form.products[0].managing = true;
         s.form.products[0].expanded = true;
         cx.notify();
     });
@@ -2732,7 +2569,7 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
     view.read_with(cx, |s, _| {
         assert!(s.form.products[0].price_owner.is_empty())
     });
-    click(cx, "▾ 価格を閉じる");
+    click(cx, "価格操作 1");
     view.read_with(cx, |s, _| assert_eq!(s.form.products[0].price_owner, "ABC"));
     click(cx, "商品名");
     cx.simulate_keystrokes("cmd-a");
