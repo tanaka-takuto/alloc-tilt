@@ -25,6 +25,7 @@ fn named_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 mod bounds;
+pub use contribution::{Contribution, ContributionRequest, ContributionRow};
 pub use tolerance::{Reason, Rebalance, Tolerance};
 mod inverse;
 mod weighted;
@@ -632,6 +633,7 @@ impl Input {
 #[cfg(test)]
 include!("../tests/support/fixtures.rs");
 mod backfill;
+mod contribution;
 pub use backfill::*;
 mod history;
 pub use history::*;
