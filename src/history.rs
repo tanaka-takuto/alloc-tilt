@@ -615,6 +615,32 @@ fn allocation_then_prices_preserve_old_records() {
 }
 
 #[test]
+fn malformed_decisions_block_append() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let mut i = weighted_sample();
+    for asset in &mut i.plan.assets {
+        asset.tolerance_bp = Some(FULL);
+    }
+    let entry = store.save(None, i.clone()).unwrap();
+    let path = tmp.path().join("000000000001.json");
+    for field in [
+        "/snapshot/report/rebalance",
+        "/snapshot/report/rows/1/tolerance/reason",
+    ] {
+        let mut data = serde_json::json!(entry);
+        *data.pointer_mut(field).unwrap() = serde_json::json!({"within":null});
+        std::fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(store.load().is_err());
+        assert!(store.save(Some(&entry), i.clone()).is_err());
+        assert_eq!(store.names().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn schedule_history_replays_with_and_without_balances() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Directory(

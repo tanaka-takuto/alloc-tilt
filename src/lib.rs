@@ -137,7 +137,7 @@ fn is_zero(n: &u64) -> bool {
 fn unlimited() -> u64 {
     FULL
 }
-record!(Asset {name:String, index:String, base_bp:u64, #[serde(default="unlimited")]cap_bp:u64, #[serde(default,skip_serializing_if="is_zero")]minimum_yen:u64, #[serde(default,skip_serializing_if="Option::is_none")]tolerance_bp:Option<u64>, steps:Vec<Step>,#[serde(default,skip_serializing_if="Sensitivity::standard")]sensitivity:Sensitivity});
+record!(Asset {name:String, index:String, base_bp:u64, #[serde(default="unlimited")]cap_bp:u64, #[serde(default,skip_serializing_if="is_zero")]minimum_yen:u64, #[serde(default,deserialize_with="tolerance::present",skip_serializing_if="Option::is_none")]tolerance_bp:Option<u64>, steps:Vec<Step>,#[serde(default,skip_serializing_if="Sensitivity::standard")]sensitivity:Sensitivity});
 record!(Step {
     drop_bp: u64,
     add_bp: u64
@@ -177,8 +177,8 @@ record!(Input {
     #[serde(default = "Data::absent", skip_serializing_if = "Data::missing")]
     data: Data
 });
-record!(Report {total:u64, requested_bp:u64, funded_bp:u64, rows:Vec<Row>,#[serde(default,skip_serializing_if="Option::is_none")]rebalance:Option<Rebalance>});
-record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,#[serde(default,skip_serializing_if="Option::is_none")]tolerance:Option<Tolerance>,drop_bp:u64,matched:Option<Step>,requested_bp:u64,#[serde(default,skip_serializing_if="Option::is_none")]target_pct_1e5:Option<u64>,#[serde(default,skip_serializing_if="Option::is_none")]cap_applied:Option<bool>,#[serde(default,skip_serializing_if="is_zero")]shortfall_yen:u64,#[serde(default,skip_serializing_if="Option::is_none")]yen_adjustment:Option<i64>});
+record!(Report {total:u64, requested_bp:u64, funded_bp:u64, rows:Vec<Row>,#[serde(default,deserialize_with="tolerance::present",skip_serializing_if="Option::is_none")]rebalance:Option<Rebalance>});
+record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,#[serde(default,deserialize_with="tolerance::present",skip_serializing_if="Option::is_none")]tolerance:Option<Tolerance>,drop_bp:u64,matched:Option<Step>,requested_bp:u64,#[serde(default,skip_serializing_if="Option::is_none")]target_pct_1e5:Option<u64>,#[serde(default,skip_serializing_if="Option::is_none")]cap_applied:Option<bool>,#[serde(default,skip_serializing_if="is_zero")]shortfall_yen:u64,#[serde(default,skip_serializing_if="Option::is_none")]yen_adjustment:Option<i64>});
 pub const CASH: &str = "現金";
 pub const FULL: u64 = 10000;
 pub const MAX: u64 = 9_000_000_000_000_000;

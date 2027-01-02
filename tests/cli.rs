@@ -87,7 +87,7 @@ fn workflow() {
     assert_eq!(outside["rebalance"], "to_target");
     assert_eq!(outside["rows"][0]["tolerance"]["reason"], "funding");
     assert_eq!(outside["rows"][1]["tolerance"]["reason"], "below");
-    for invalid in [json!(-1), json!(0.1), json!(10001), json!("2")] {
+    for invalid in [json!(-1), json!(0.1), json!(10001), json!("2"), Value::Null] {
         tolerated["plan"]["assets"][1]["tolerance_bp"] = invalid;
         run("calculate", &tolerated, false);
     }

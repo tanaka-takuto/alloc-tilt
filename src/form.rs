@@ -153,7 +153,7 @@ impl<const N: usize> Fields<N> {
                 .filter(|(_, label)| !label.is_empty())
                 .map(|(f, label)| {
                     let help = match label {
-"許容幅（±ポイント・任意）"=>Some("目標50%で2なら48〜52%を許容。空欄は1円の差でも調整します。"),
+"許容幅（±ポイント・任意）"=>Some("目標50%で2なら48〜52%を許容。空欄は1円差で調整。0は比率のずれを許容しません。"),
                         "配分上限（%・任意）" | "現金の上限（%・任意）" => {
                             Some("上限を超えた分は他の資産に配ります。空欄なら上限なしです。")
                         }
@@ -490,7 +490,15 @@ impl Form {
             }
         };
         let [_, _, _, base, cap, min, width] = self.account.read(cx);
-        let tolerance = |s: &str| (!s.is_empty()).then(|| bp(s)).transpose();
+        let tolerance = |s: &str| {
+            (!s.is_empty())
+                .then(|| {
+                    bp(s).map_err(|_| {
+                        anyhow::anyhow!("0〜100ポイントを小数第2位までで入力してください")
+                    })
+                })
+                .transpose()
+        };
         let limit = |s: &str| if s.is_empty() { Ok(FULL) } else { bp(s) };
         let mut assets = vec![Asset {
             sensitivity: Sensitivity::One,

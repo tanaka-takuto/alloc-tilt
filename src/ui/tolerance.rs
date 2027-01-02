@@ -6,14 +6,18 @@ pub(super) fn decision(value: Rebalance) -> Div {
         Rebalance::ToTarget => "→ 動的目標まで調整",
         Rebalance::Rounded => "△ 範囲外　円単位では目標額と一致",
     };
-    div()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(if value == Rebalance::Within {
-            0x096e63
-        } else {
-            0x994114
-        }))
-        .child(label)
+    line()
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(if value == Rebalance::Within {
+                    0x096e63
+                } else {
+                    0x994114
+                }))
+                .child(label),
+        )
+        .child(muted("判定には丸め前の比率を使用"))
 }
 
 pub(super) fn setting(width: u64) -> Div {

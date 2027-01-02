@@ -99,3 +99,78 @@ fn uses_dynamic_target_and_preserves_legacy_trades() {
         assert_eq!((a.target, a.trade), (b.target, b.trade));
     }
 }
+
+#[test]
+fn exact_square_roots_include_both_edges() {
+    for (stock, decision) in [
+        (480000, Rebalance::Within),
+        (520000, Rebalance::Within),
+        (479999, Rebalance::ToTarget),
+        (520001, Rebalance::ToTarget),
+    ] {
+        let mut i = flat(stock);
+        i.plan.assets.truncate(2);
+        i.plan.products.truncate(1);
+        i.data.positions.truncate(1);
+        i.data.cash = 1000000 - stock;
+        i.plan.assets[0].base_bp = 5500;
+        i.plan.assets[1].base_bp = 4500;
+        i.plan.assets[1].sensitivity = Sensitivity::Half;
+        let q = i.data.positions[0].quote.as_mut().unwrap();
+        q.nav = 8100;
+        q.peak.as_mut().unwrap().nav = 12100;
+        let r = check(&i, decision);
+        assert_eq!(r.rows[1].target, 500000);
+    }
+}
+
+#[test]
+fn proportional_irrational_roots_cancel_at_edge() {
+    let mut i = flat(520000);
+    i.data.cash = 0;
+    i.data.positions[1].value = 480000;
+    i.plan.assets[0].base_bp = 0;
+    for (n, base, nav, peak) in [(1, 4500, 81, 242), (2, 5500, 1, 2)] {
+        i.plan.assets[n].base_bp = base;
+        i.plan.assets[n].sensitivity = Sensitivity::Half;
+        let q = i.data.positions[n - 1].quote.as_mut().unwrap();
+        q.nav = nav;
+        q.peak.as_mut().unwrap().nav = peak;
+    }
+    check(&i, Rebalance::Within);
+}
+
+#[test]
+fn reject_wrong_types_in_snapshot() {
+    use serde_json::json;
+    for path in [
+        "/report/rebalance",
+        "/report/rows/0/tolerance/reason",
+        "/report/rows/0/tolerance/width_bp",
+        "/input/plan/assets/0/tolerance_bp",
+        "/report/rows/0/tolerance",
+    ] {
+        let mut i = flat(490000);
+        if !path.ends_with("reason") && !path.ends_with("rebalance") {
+            i.plan.assets[0].tolerance_bp = None;
+        }
+        let snapshot = Snapshot {
+            version: 7,
+            revision: 1,
+            previous: String::new(),
+            as_of: today().to_string(),
+            saved_at: 0,
+            report: Some(i.calculate(today()).unwrap()),
+            input: i,
+        };
+        let mut data = json!(snapshot);
+        let (parent, field) = path.rsplit_once('/').unwrap();
+        let field_value = &mut data.pointer_mut(parent).unwrap()[field];
+        *field_value = if field == "reason" || field == "rebalance" {
+            json!({"within":null})
+        } else {
+            json!(null)
+        };
+        assert!(serde_json::from_value::<Snapshot>(data).is_err(), "{path}");
+    }
+}

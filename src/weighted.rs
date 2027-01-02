@@ -220,8 +220,41 @@ pub struct Change {
     pub composition_pt_1e5: i64,
 }
 
+fn rational_root(v: &Fraction) -> Option<Fraction> {
+    let n = v.numer().sqrt();
+    if &n * &n != *v.numer() {
+        return None;
+    }
+    let d = v.denom().sqrt();
+    (&d * &d == *v.denom()).then(|| Fraction::new(n, d))
+}
+
+// Use one approximation per family of proportional roots. Their ratios
+// remain exact, including when the common irrational factor cancels out.
+fn shared_root(v: &Fraction, roots: &mut Vec<(Fraction, Fraction)>, scale: &BigUint) -> Fraction {
+    if let Some(root) = rational_root(v) {
+        return root;
+    }
+    for (known, root) in roots.iter() {
+        if let Some(factor) = rational_root(&(v / known)) {
+            return root * factor;
+        }
+    }
+    let root = scaled_root(v, scale);
+    roots.push((v.clone(), root.clone()));
+    root
+}
+fn scaled_root(v: &Fraction, scale: &BigUint) -> Fraction {
+    Fraction::new(
+        (v.numer() * scale * scale / v.denom()).sqrt(),
+        scale.clone(),
+    )
+}
+
 pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint>> {
     let mut weights = Vec::new();
+    let mut roots = Vec::new();
+    let tolerance = input.plan.has_tolerance();
     let scale = BigUint::from(10u64).pow(80);
     let bases = input.plan.base_weights(rows.iter().map(|r| r.value).sum());
     for ((asset, row), base) in input.plan.assets.iter().zip(rows).zip(bases) {
@@ -245,10 +278,12 @@ pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint
             Sensitivity::One => multiplier,
             Sensitivity::Two => &multiplier * &multiplier,
             Sensitivity::Half | Sensitivity::OneHalf => {
-                let root = Fraction::new(
-                    (multiplier.numer() * &scale * &scale / multiplier.denom()).sqrt(),
-                    scale.clone(),
-                );
+                let root = if tolerance {
+                    shared_root(&multiplier, &mut roots, &scale)
+                } else {
+                    // Keep the original rounding for historical snapshots.
+                    scaled_root(&multiplier, &scale)
+                };
                 if asset.sensitivity == Sensitivity::Half {
                     root
                 } else {

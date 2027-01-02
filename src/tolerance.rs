@@ -1,6 +1,13 @@
 use super::*;
 use num_bigint::BigUint;
 
+// Only an omitted field may represent an absent setting or result.
+pub(super) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 impl Plan {
     pub fn has_tolerance(&self) -> bool {
         self.assets.iter().any(|a| a.tolerance_bp.is_some())
@@ -11,7 +18,7 @@ impl Plan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Rebalance {
     Within,
     ToTarget,
@@ -19,7 +26,7 @@ pub enum Rebalance {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Reason {
     Below,
     Above,
@@ -31,7 +38,35 @@ pub enum Reason {
     Funding,
 }
 
-record!(Tolerance { #[serde(default,skip_serializing_if="Option::is_none")] width_bp:Option<u64>, gap_yen:i64, reason:Reason });
+impl TryFrom<String> for Rebalance {
+    type Error = &'static str;
+    fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
+        match s.as_str() {
+            "within" => Ok(Self::Within),
+            "to_target" => Ok(Self::ToTarget),
+            "rounded" => Ok(Self::Rounded),
+            _ => Err("リバランス判定が不正です"),
+        }
+    }
+}
+impl TryFrom<String> for Reason {
+    type Error = &'static str;
+    fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
+        match s.as_str() {
+            "below" => Ok(Self::Below),
+            "above" => Ok(Self::Above),
+            "minimum" => Ok(Self::Minimum),
+            "cap" => Ok(Self::Cap),
+            "unset" => Ok(Self::Unset),
+            "on_target" => Ok(Self::OnTarget),
+            "within" => Ok(Self::Within),
+            "funding" => Ok(Self::Funding),
+            _ => Err("許容範囲の判定が不正です"),
+        }
+    }
+}
+
+record!(Tolerance { #[serde(default,deserialize_with="present",skip_serializing_if="Option::is_none")] width_bp:Option<u64>, gap_yen:i64, reason:Reason });
 
 // Compare value / total to weight / sum before rounding either percentage or yen.
 pub(super) fn judge(

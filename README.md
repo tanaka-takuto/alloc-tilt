@@ -88,7 +88,7 @@ GUIで商品と評価額を保存してから、次の順に実行します。
 - 金額別に設定する場合は `plan.schedule` に最初の設定額 `first_yen` と追加設定の配列 `points` を指定します。最初の比率には各資産の `base_bp` を使います。追加設定は `total_yen` と `allocations` を持ち、後者には `assets` と同じ名前・順序で `{"asset":"現金","base_bp":1000}` のように全資産を列挙します。`calculate` と `show` はこの方式での基本配分を `base_bp` 配列で返します。保有額未入力なら null です。
 - `show` の `input.plan.products` で商品と所属を、`input.data.positions` で現在評価額と価格を確認します。`report` が null のときは `reason` を確認します。`balances` の各行は資産名、現在評価額、現在比率、基本配分の順です。比率は100で1%です。総額が0円なら現在比率は null です。
 - `calculate` では `plan.assets` の各資産に `minimum_yen`（0以上の整数）を指定できます。`calculate`、`validate`、`show` の `minimums` は、最低額を設定した資産の最低額と現在の不足額（`shortfall_yen`）です。保有未登録時と全資産が0円設定のときは省略します。保存済みの最低額は画面で変更します。
-- 許容幅は各資産の `tolerance_bp` に0〜10000の整数で指定します。200なら±2ポイントです。設定時は履歴形式7で保存します。全件未設定なら従来の形式です。
+- 許容幅は各資産の `tolerance_bp` に0〜10000の整数で指定します。200なら±2ポイントです。未設定時は項目を省略します。明示した `null` はエラーです。設定時は履歴形式7で保存します。全件未設定なら従来の形式です。
 - `calculate` と `validate` の `rebalance`（`show` の `report.rebalance`）は `within`（売買不要）、`to_target`（目標へ調整）、`rounded`（範囲外だが円単位で一致）です。各行の `tolerance.gap_yen` は目標差、`trade` は提案額です。`tolerance.reason` は範囲外（`below` / `above`）、最低額不足（`minimum`）、上限超過（`cap`）、範囲内（`within`）、資金調整（`funding`）、未設定で目標差あり（`unset`）または一致（`on_target`）です。全件未設定時と未算出時は許容判定を返しません。
 - `template` の `data` だけを更新します。現金は `cash`、保有確認日と取得元は `date` と `source` です。`positions` の各商品は `product` に商品名、`value` に現在評価額（円）を持ちます。価格を補う場合は次のように `quote` を追加します。現在値と最高値の単位を揃えます。商品名や版情報は変更しません。過去の記録と同じ商品名では、価格の空欄を挟んでも記録済みの価格・最高値と照合します。
 
