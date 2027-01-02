@@ -167,7 +167,15 @@ fn aggregate(asset: &str) -> bool {
 fn lists_components(notes: &str, parts: &[&str]) -> bool {
     // Account types and institution names can share one trailing 口座.
     // Count each category separately: a fund can have one broker and one type.
-    for group in [&["nisa", "ideco", "一般", "特定"][..], &["証券", "銀行"]] {
+    for group in [
+        &["nisa", "ideco", "一般", "特定"][..],
+        &["証券", "銀行"],
+        &["源泉徴収"],
+        &["fund"],
+        &["配当"],
+        &["jpy", "usd"],
+        &["年"],
+    ] {
         if group
             .iter()
             .map(|term| notes.matches(term).count())
@@ -177,9 +185,9 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
             return true;
         }
     }
-    if ["fund", "配当"]
-        .iter()
-        .any(|unit| notes.matches(unit).nth(1).is_some())
+    if notes.contains("源泉徴収")
+        && ((notes.contains("あり") || notes.contains('有'))
+            && (notes.contains("なし") || notes.contains('無')))
     {
         return true;
     }
@@ -198,7 +206,7 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
         return true;
     }
     let mut found = false;
-    for raw in parts {
+    for raw in parts.iter().flat_map(|part| part.split('・')) {
         let part = raw.trim();
         let Some((prefix, id)) = units.iter().find_map(|u| part.split_once(u)) else {
             if !account_metadata(part) {
@@ -207,11 +215,7 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
             continue;
         };
         found = true;
-        let owner = prefix
-            .trim()
-            .split_once('・')
-            .filter(|(meta, _)| account_metadata(meta.trim()))
-            .map_or(prefix.trim(), |(_, owner)| owner.trim());
+        let owner = prefix.trim();
         let owner_ok = matches!(
             owner,
             "" | "証券"
@@ -244,19 +248,35 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
                 "及び",
                 "ならびに",
                 "並びに",
+                "夫婦",
+                "家族分",
+                "親子",
+                "まとめ",
+                "共同",
             ]
             .iter()
             .any(|s| owner.contains(s))
             && owner.chars().all(char::is_alphabetic)
-            && !owner
-                .trim_end_matches("証券")
-                .trim_end_matches("銀行")
-                .ends_with(['二', '三', '四', '五', '六', '七', '八', '九', '十']));
+            && !institution_count(owner.trim_end_matches("証券").trim_end_matches("銀行")));
         if !owner_ok || !single_identifier(id.trim()) {
             return true;
         }
     }
     !found
+}
+
+fn institution_count(name: &str) -> bool {
+    if name.trim_end_matches('と').contains('と') {
+        return true;
+    }
+    // A numeral can be part of the name (三葉銀行), or a count (三大銀行).
+    name.match_indices([
+        '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千',
+    ])
+    .any(|(at, numeral)| {
+        let rest = &name[at + numeral.len()..];
+        rest.is_empty() || rest.starts_with(['大', '行', '社', 'つ', '個', 'か', '箇', '口'])
+    })
 }
 
 fn single_identifier(id: &str) -> bool {
