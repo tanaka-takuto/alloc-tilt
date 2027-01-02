@@ -9,6 +9,8 @@ struct Location {
     path: PathBuf,
     count: usize,
     head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    valuations: Option<(usize, String)>,
     created: i128,
 }
 
@@ -21,6 +23,7 @@ pub struct Store {
     location: Option<Location>,
 }
 const MARKER: &str = ".alloc-tilt";
+const INITIALIZED: &str = ".portfolio-initialized";
 const PORTFOLIO: &str = "portfolio";
 impl Directory {
     fn existing(path: PathBuf) -> Result<Self> {
@@ -142,17 +145,29 @@ impl Store {
             );
             (dir, Some(loc))
         } else {
+            let initialized = match base.0.join(INITIALIZED).symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                _ => {
+                    ensure!(
+                        base.read_setting(INITIALIZED)? == b"initialized",
+                        "保存先の初期化記録が壊れています"
+                    );
+                    true
+                }
+            };
             if create
+                && !initialized
                 && let Err(e) = mkdirat(&base.1, name, Mode::RWXU)
                 && e != rustix::io::Errno::EXIST
             {
                 return Err(e.into());
             }
-            (
-                Directory::existing(base.0.join(name))
-                    .context("履歴フォルダが開けません。シンボリックリンクは使用できません")?,
-                None,
-            )
+            let active=Directory::existing(base.0.join(name))
+                    .context("履歴フォルダが開けません。保存先を復元してください。シンボリックリンクは使用できません")?;
+            if create && !initialized {
+                base.publish(INITIALIZED, b"initialized")?;
+            }
+            (active, None)
         };
         let store = Self {
             base,
@@ -203,16 +218,94 @@ impl Store {
         Ok(())
     }
     pub fn load(&self) -> Result<Vec<Entry>> {
+        Ok(self.records()?.0)
+    }
+    pub fn records(&self) -> Result<(Vec<Entry>, Vec<Batch>)> {
+        let (entries, batches, _) = self.checked_records()?;
+        Ok((entries, batches))
+    }
+    fn checked_records(&self) -> Result<(Vec<Entry>, Vec<Batch>, ReadSet)> {
         self.verify_location()?;
-        let entries = self.active.load()?;
+        let (entries, batches, read) = self.active.records()?;
         if let Some(loc) = &self.location {
             ensure!(
                 entries.len() >= loc.count
                     && loc.count.checked_sub(1).map(|n| &entries[n].checksum) == loc.head.as_ref(),
                 "移行時の履歴が欠落または変更されています"
             );
+            if let Some((count, head)) = &loc.valuations {
+                ensure!(
+                    batches
+                        .get(count.saturating_sub(1))
+                        .map(Batch::digest)
+                        .transpose()?
+                        .as_ref()
+                        == Some(head),
+                    "移行時の評価額が欠落または変更されています"
+                );
+            }
         }
-        Ok(entries)
+        Ok((entries, batches, read))
+    }
+    fn preview(&self, csv: &str, entries: &[Entry], batches: &[Batch]) -> Result<Backfill> {
+        let mut plan = preview_csv(csv, entries, batches)?;
+        if plan.errors.is_empty() {
+            let binding = (
+                self.path(),
+                self.generation,
+                self.active.1.metadata()?.dev(),
+                self.active.1.metadata()?.ino(),
+                entries.last().map(|e| &e.checksum),
+                batches.last().map(Batch::digest).transpose()?,
+                csv,
+                &plan.days,
+            );
+            plan.confirmation = Some(fingerprint(&binding)?);
+        }
+        Ok(plan)
+    }
+    pub fn preview_backfill(&self, csv: &str) -> Result<Backfill> {
+        let (entries, batches) = self.records()?;
+        self.preview(csv, &entries, &batches)
+    }
+    pub fn backfill(&self, csv: &str, confirmation: &str) -> Result<usize> {
+        let (entries, batches, read) = self.checked_records()?;
+        let plan = self.preview(csv, &entries, &batches)?;
+        ensure!(
+            plan.confirmation.as_deref() == Some(confirmation),
+            "入力・履歴・保存先を再確認してください"
+        );
+        let count = plan.days.len();
+        let batch = Batch {
+            version: 1,
+            previous: batches
+                .last()
+                .map(Batch::digest)
+                .transpose()?
+                .unwrap_or_default(),
+            saved_at: OffsetDateTime::now_utc().unix_timestamp(),
+            days: plan.days,
+        };
+        let name = format!("values-{:012}-{}.json", batches.len() + 1, batch.digest()?);
+        if self.location.is_some() {
+            private_output(&self.active.1)?;
+        }
+        self.verify_location()?;
+        self.active
+            .append(&read, &name, &serde_json::to_vec_pretty(&batch)?)?;
+        ensure!(
+            self.records()
+                .context("追記後の確認に失敗しました。再実行前に履歴を確認してください")?
+                .1
+                .last()
+                == Some(&batch),
+            "追記内容が一致しません。再実行前に履歴を確認してください"
+        );
+        // The batch is already durable. A crash before the receipt leaves the
+        // entire batch readable; never retry the append on a receipt failure.
+        self.active.publish(&format!(".confirmed-{name}"),b"confirmed")
+            .context("追加は完了しましたが欠落検知用の確認記録を作れませんでした。再実行せず履歴を確認してください")?;
+        Ok(count)
     }
     pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
         self.load()?;
@@ -222,11 +315,19 @@ impl Store {
         self.active.save(expected, input)
     }
     pub fn relocate(self, parent: &Path, expected: &[Entry]) -> Result<PathBuf> {
+        self.relocate_checked(parent, expected, &[])
+    }
+    pub fn relocate_checked(
+        self,
+        parent: &Path,
+        expected: &[Entry],
+        expected_batches: &[Batch],
+    ) -> Result<PathBuf> {
         let parent = Directory::existing(parent.to_owned())?;
         ensure!(!parent.0.starts_with(&self.base.0) && parent.0.ancestors().all(|p|matches!(p.join(MARKER).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)),"既存の保存先の外を選んでください");
-        let entries = self.load()?;
+        let (entries, batches) = self.records()?;
         ensure!(
-            entries == expected,
+            entries == expected && batches == expected_batches,
             "履歴が変わったため、保存先の切り替えを中止しました"
         );
         let child = Self::folder();
@@ -242,6 +343,11 @@ impl Store {
             path: dest.0.clone(),
             count: entries.len(),
             head: entries.last().map(|e| e.checksum.clone()),
+            valuations: batches
+                .last()
+                .map(Batch::digest)
+                .transpose()?
+                .map(|h| (batches.len(), h)),
             created: OffsetDateTime::now_utc().unix_timestamp_nanos(),
         })?;
         dest.publish(MARKER, &bytes)?;
@@ -251,11 +357,18 @@ impl Store {
                 &serde_json::to_vec_pretty(e)?,
             )?;
         }
+        for (i, batch) in batches.iter().enumerate() {
+            dest.publish(
+                &format!("values-{:012}-{}.json", i + 1, batch.digest()?),
+                &serde_json::to_vec_pretty(batch)?,
+            )?;
+        }
         parent.1.sync_all()?;
         ensure!(
             dest.load()? == entries
+                && dest.records()?.1 == batches
                 && dest.read_setting(MARKER)? == bytes
-                && self.load()? == entries,
+                && self.records()? == (entries.clone(), batches.clone()),
             "移行内容が一致しません"
         );
         // Sync the guard first. A missing location must never select the old
@@ -267,7 +380,9 @@ impl Store {
             .publish(&format!("{PORTFOLIO}-location-{generation:012}"), &bytes)
             .context("切替が完了していません。設定を復元してください")?;
         ensure!(
-            dest.load()? == entries && dest.read_setting(MARKER)? == bytes,
+            dest.load()? == entries
+                && dest.records()?.1 == batches
+                && dest.read_setting(MARKER)? == bytes,
             "切替後の照合に失敗しました。再読み込みしてください"
         );
         Ok(dest.0)
@@ -390,7 +505,71 @@ fn refresh_never_creates_a_missing_portfolio() {
     let backup = base.join("backup");
     std::fs::rename(&path, &backup).unwrap();
     assert!(refresh().is_err());
+    assert!(Store::at(dir()).is_err());
     assert!(!path.exists());
     std::fs::rename(&backup, &path).unwrap();
     assert_eq!(refresh().unwrap().load().unwrap(), [entry]);
+}
+
+#[test]
+fn mixed_history_and_relocation() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    let base = parent.join("base");
+    std::fs::create_dir(&base).unwrap();
+    let open = || Store::at(Directory::existing(base.clone()).unwrap()).unwrap();
+    let store = open();
+    let csv = "日付,株\n2000/1/1,10\n2001/1/1,20";
+    let token = || store.preview_backfill(csv).unwrap().confirmation.unwrap();
+    let stale = token();
+    let e = store.save(None, sample()).unwrap();
+    assert!(store.backfill(csv, &stale).is_err());
+    store.backfill(csv, &token()).unwrap();
+    assert_eq!(store.load().unwrap(), std::slice::from_ref(&e));
+    let mut conflict = sample();
+    conflict.data.date = "2000-01-01".into();
+    assert!(
+        conflict
+            .check_backfill_date(&store.records().unwrap().1)
+            .is_err()
+    );
+    assert!(
+        store
+            .save(Some(&e), conflict)
+            .unwrap_err()
+            .to_string()
+            .contains("過去分")
+    );
+    let e2 = store.save(Some(&e), sample()).unwrap();
+    let records = store.records().unwrap();
+    let file = std::fs::read_dir(store.path())
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().starts_with("values-"))
+        .unwrap()
+        .path();
+    let backup = parent.join("temporary");
+    std::fs::rename(&file, &backup).unwrap();
+    assert!(store.records().is_err());
+    std::fs::rename(&backup, &file).unwrap();
+    assert_eq!(records.0, [e, e2]);
+    drop(store);
+    assert!(open().relocate_checked(&parent, &records.0, &[]).is_err());
+    assert!(!parent.join(Store::folder()).exists());
+    let path = open()
+        .relocate_checked(&parent, &records.0, &records.1)
+        .unwrap();
+    assert_eq!(open().records().unwrap(), records);
+    let file = std::fs::read_dir(path)
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().starts_with("values-"))
+        .unwrap();
+    let backup = std::fs::read(file.path()).unwrap();
+    std::fs::write(file.path(), b"{}").unwrap();
+    assert!(open().load().is_err());
+    std::fs::write(file.path(), backup).unwrap();
+    assert_eq!(open().records().unwrap(), records);
+    std::fs::rename(file.path(), parent.join("backup")).unwrap();
+    assert!(open().load().is_err());
 }

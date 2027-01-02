@@ -28,7 +28,7 @@ fn main() -> std::process::ExitCode {
                     .and_then(|_| output.flush())
                     .is_err()
                 {
-                    let saved = args[0] == "import";
+                    let saved = args[0] == "import" || args[0] == "backfill" && args.len() == 2;
                     let _ = writeln!(
                         std::io::stderr(),
                         "{}",

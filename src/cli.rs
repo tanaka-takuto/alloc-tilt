@@ -64,8 +64,22 @@ pub fn run(args: &[String]) -> Result<Value> {
         }
         ["--help"] => {
             return Ok(
-                json!({"commands":["calculate < input","simulate < scenario","show","template","validate < update","import < update","history","replay N"]}),
+                json!({"commands":["calculate < input","simulate < scenario","show","template","validate < update","import < update","history","replay N","backfill < csv","backfill CONFIRMATION < csv"]}),
             );
+        }
+        ["backfill"] | ["backfill", _] => {
+            use std::io::Read;
+            let mut csv = String::new();
+            std::io::stdin()
+                .take(4 * 1024 * 1024 + 1)
+                .read_to_string(&mut csv)
+                .context("UTF-8 の CSV を指定してください")?;
+            let store = Store::open()?;
+            return if let Some(token) = args.get(1) {
+                Ok(json!({"added":store.backfill(&csv,token)?}))
+            } else {
+                Ok(json!(store.preview_backfill(&csv)?))
+            };
         }
         ["show" | "template" | "history" | "validate" | "import"] | ["replay", _] => {}
         _ => bail!("コマンドを確認してください。--help で一覧を表示します"),
@@ -75,10 +89,50 @@ pub fn run(args: &[String]) -> Result<Value> {
         ["validate" | "import"] => Some(serde_json::from_reader(std::io::stdin().lock())?),
         _ => None,
     };
-    let store = Store::open()?;
-    let history = store.load()?;
+    // An older read-only installation may not allow creation of the
+    // initialization receipt. Reopen without creation for queries only.
+    let store = match Store::open() {
+        Err(e)
+            if args != ["import"]
+                && (e.downcast_ref::<rustix::io::Errno>().is_some_and(|v| {
+                    matches!(
+                        *v,
+                        rustix::io::Errno::ACCESS
+                            | rustix::io::Errno::PERM
+                            | rustix::io::Errno::ROFS
+                    )
+                }) || e
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|v| v.kind() == std::io::ErrorKind::PermissionDenied)) =>
+        {
+            Store::open_existing()?
+        }
+        other => other?,
+    };
+    let (history, batches) = store.records()?;
     if args == ["history"] {
-        return Ok(json!(history.iter().map(|e|json!({"revision":e.snapshot.revision,"as_of":e.snapshot.as_of,"total":e.snapshot.input.total()})).collect::<Vec<_>>()));
+        let mut rows=history.iter().map(|e|{
+            let s=&e.snapshot;
+            json!({"revision":s.revision,"as_of":s.as_of,"evaluation_date":(!s.input.data.missing()).then_some(evaluation_day(s)),"saved_at":s.saved_at,"total":s.input.total()})
+        }).collect::<Vec<_>>();
+        for batch in batches {
+            for day in batch.days {
+                rows.push(json!({"revision":null,"as_of":day.date,"evaluation_date":day.date,"saved_at":batch.saved_at,"total":day.total(),"values":day.values}));
+            }
+        }
+        rows.sort_by(|a, b| {
+            fn key(row: &Value) -> (Option<&str>, Option<i64>, Option<u64>) {
+                (
+                    row["evaluation_date"]
+                        .as_str()
+                        .or_else(|| row["as_of"].as_str()),
+                    row["saved_at"].as_i64(),
+                    row["revision"].as_u64(),
+                )
+            }
+            key(a).cmp(&key(b))
+        });
+        return Ok(json!(rows));
     }
     let last = history.last().context("先に画面で設定を保存してください")?;
     let s = &last.snapshot;
@@ -133,6 +187,7 @@ item
                 plan: s.input.current().plan,
                 data: update.data,
             };
+            input.check_backfill_date(&batches)?;
             input.check_history(&history)?;
             if args == ["validate"] {
                 evaluation(&input)
