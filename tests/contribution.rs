@@ -13,6 +13,117 @@ fn flat(cash: u64, stock: u64, bond: u64) -> Input {
 }
 
 #[test]
+fn funded_reasons_include_every_trigger_and_respect_boundaries() {
+    let mut i = flat(10000, 40000, 30000);
+    for a in &mut i.plan.assets {
+        a.tolerance_bp = Some(2000);
+    }
+    let check = |i: &Input, expected: [Reason; 3], buys| {
+        let c = i.contribution(today(), 20000).unwrap();
+        assert_eq!(c.purchases_yen, buys);
+        assert_eq!(
+            c.rows
+                .iter()
+                .map(|r| r.reason_at_deposit)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let mut funded = i.clone();
+        funded.data.cash += 20000;
+        let report = funded.calculate(today()).unwrap();
+        for (r, ordinary) in c.rows.iter().zip(report.rows) {
+            if let Some(t) = ordinary.tolerance {
+                assert_eq!(r.reason_at_deposit, t.reason);
+            }
+        }
+    };
+    use Reason::*;
+    i.plan.assets[0].cap_bp = 3000;
+    i.plan.assets[1].minimum_yen = 40000;
+    check(&i, [Within, Within, Within], 0);
+    i.plan.assets[0].cap_bp = 2500;
+    check(&i, [Cap, Funding, Within], 10000);
+    i.plan.assets[1].minimum_yen = 40001;
+    check(&i, [Cap, Minimum, Within], 10000);
+    i.plan.assets[0].cap_bp = 3000;
+    check(&i, [Funding, Minimum, Within], 10000);
+    i.plan.assets[0].cap_bp = 2500;
+    for a in &mut i.plan.assets {
+        a.tolerance_bp = None;
+    }
+    check(&i, [Cap, Minimum, OnTarget], 10000);
+    i.plan.assets[1].minimum_yen = 0;
+    i.plan.assets[1].tolerance_bp = Some(999);
+    check(&i, [Cap, Below, OnTarget], 10000);
+    i.plan.assets[0].cap_bp = FULL;
+    i.plan.assets[0].tolerance_bp = Some(999);
+    i.plan.assets[1].tolerance_bp = None;
+    check(&i, [Above, Unset, OnTarget], 10000);
+}
+
+#[test]
+fn cli_reports_input_range_even_beyond_u64() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let run = |amount: u128| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+            .env("HOME", home.path())
+            .arg("contribute")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = serde_json::to_string(&flat(10, 40, 30)).unwrap();
+        write!(
+            child.stdin.take().unwrap(),
+            r#"{{"input":{input},"deposit_yen":{amount}}}"#
+        )
+        .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let max = u128::from(MAX);
+    for amount in [1, max - 80] {
+        assert!(run(amount).status.success());
+    }
+    for amount in [
+        0,
+        max - 79,
+        max,
+        max + 1,
+        u128::from(u64::MAX),
+        u128::from(u64::MAX) + 1,
+        u128::MAX,
+    ] {
+        let o = run(amount);
+        assert!(!o.status.success());
+        assert!(o.stdout.is_empty());
+        let value: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
+        let ceiling = if (max - 79..=max).contains(&amount) {
+            max - 80
+        } else {
+            max
+        };
+        assert!(
+            value["error"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("1〜{ceiling}円")),
+            "{value}"
+        );
+    }
+    assert!(
+        !home
+            .path()
+            .join("Library/Application Support/Alloc Tilt")
+            .exists()
+    );
+}
+
+#[test]
 fn distinguishes_unset_and_rounded_at_deposit() {
     let mut i = flat(150001, 500002, 300001);
     for expected in [None, Some(Rebalance::Rounded)] {

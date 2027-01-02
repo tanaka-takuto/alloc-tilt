@@ -2,6 +2,18 @@ use super::*;
 use crate::field::{TextInput, field};
 use gpui::Entity;
 
+fn deposit_reason(reason: Reason) -> &'static str {
+    match reason {
+        Reason::Minimum => "最低保有額に不足",
+        Reason::Cap => "配分上限を超過",
+        Reason::Above => "許容範囲の上端を超過",
+        Reason::Below => "許容範囲の下端を下回る",
+        Reason::Unset => "許容幅なし・目標額との差あり",
+        Reason::OnTarget => "許容幅なし・目標額と一致",
+        Reason::Within | Reason::Funding => "許容範囲内",
+    }
+}
+
 pub(super) fn open(cx: &mut Context<Dashboard>) -> Div {
     line().child(button("追加資金だけで試算", cx, |s, cx| {
         s.navigate(3, cx);
@@ -61,8 +73,10 @@ pub(super) fn view(input: &Input, amount: &Entity<TextInput>, cx: &mut Context<D
         Some(Rebalance::Rounded) => {
             "入金後は許容範囲外ですが、円単位では目標額と一致します。追加資金は現金に残します。"
         }
-        Some(Rebalance::ToTarget) => "入金後は許容範囲外です。",
-        None => "許容幅は未設定です。入金後の目標額との差で判定します。",
+        Some(Rebalance::ToTarget) => {
+            "入金後は調整が必要です。各資産の入金直後の判定をご確認ください。"
+        }
+        None => "許容幅は未設定です。最低保有額・配分上限と目標額との差を確認します。",
     };
     panel = panel.child(summary).child(muted(reason));
     if c.purchases_yen > 0 {
@@ -71,6 +85,7 @@ pub(super) fn view(input: &Input, amount: &Entity<TextInput>, cx: &mut Context<D
         ));
     }
     for r in c.rows {
+        let verdict = format!("入金直後　{}", deposit_reason(r.reason_at_deposit));
         let action = if r.asset == CASH {
             "現金に残す"
         } else {
@@ -95,6 +110,7 @@ pub(super) fn view(input: &Input, amount: &Entity<TextInput>, cx: &mut Context<D
                             .child(format!("{action} {}", money(r.added_yen))),
                     ),
                 )
+                .child(muted(verdict.clone()).debug_selector(move || verdict.clone()))
                 .child(muted(format!(
                     "現在 {} → 試算後 {}　目標 {}　{difference}",
                     money(r.current_yen),
@@ -104,6 +120,61 @@ pub(super) fn view(input: &Input, amount: &Entity<TextInput>, cx: &mut Context<D
         );
     }
     panel
+}
+
+#[gpui::test]
+fn contribution_renders_simultaneous_reasons(cx: &mut gpui::TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, cx| simultaneous_reasons(cx));
+    for (width, height) in [(640., 600.), (1100., 780.)] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("追加資金の内訳").is_some());
+        let cap = cx.debug_bounds("入金直後　配分上限を超過").unwrap();
+        let minimum = cx.debug_bounds("入金直後　最低保有額に不足").unwrap();
+        assert!(cap.bottom() < minimum.top());
+        assert!(cap.right() <= px(width) && minimum.right() <= px(width));
+        assert!(cx.update(|window, _| !window.painted_quads().is_empty()));
+    }
+}
+
+#[cfg(test)]
+fn simultaneous_reasons(cx: &mut App) -> Dashboard {
+    let mut input = sample();
+    input.data.cash = 10000;
+    for (p, value) in input.data.positions.iter_mut().zip([40000, 30000]) {
+        p.value = value;
+        let q = p.quote.as_mut().unwrap();
+        q.peak.as_mut().unwrap().nav = q.nav;
+    }
+    for a in &mut input.plan.assets {
+        a.tolerance_bp = Some(2000);
+    }
+    input.plan.assets[0].cap_bp = 2500;
+    input.plan.assets[1].minimum_yen = 40001;
+    let form = Form::new(Some(&input), cx);
+    let original = form.values(cx);
+    Dashboard {
+        history: vec![Entry {
+            snapshot: Snapshot {
+                version: input.plan.version(),
+                revision: 1,
+                previous: String::new(),
+                as_of: today().to_string(),
+                saved_at: 0,
+                report: Some(input.calculate(today()).unwrap()),
+                input,
+            },
+            checksum: "test".into(),
+        }],
+        form,
+        page: Page::Rebalance,
+        error: String::new(),
+        state: Session {
+            deposit: Some(field("20000".into(), cx)),
+            original,
+            ..Default::default()
+        },
+    }
 }
 
 #[gpui::test]

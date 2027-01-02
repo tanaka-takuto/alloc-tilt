@@ -18,6 +18,7 @@ pub struct Contribution {
 #[derive(Debug, Serialize)]
 pub struct ContributionRow {
     pub asset: String,
+    pub reason_at_deposit: Reason,
     pub current_yen: u64,
     pub target_yen: u64,
     pub added_yen: u64,
@@ -36,12 +37,24 @@ impl Input {
             self.plan.strategy == Strategy::Weighted && !self.data.missing(),
             "現行方式で保有資産を登録してください"
         );
-        let mut funded = self.clone();
-        funded.data.cash = self
+        // The input has not been validated yet. Never sum unchecked JSON amounts.
+        let available = self
             .data
-            .cash
-            .checked_add(deposit)
-            .context("現金が上限を超えています")?;
+            .positions
+            .iter()
+            .fold(MAX.saturating_sub(self.data.cash), |left, p| {
+                left.saturating_sub(p.value)
+            });
+        ensure!(
+            available > 0,
+            "総資産が上限の{MAX}円以上です。追加投資はできません"
+        );
+        ensure!(
+            deposit <= available,
+            "入金後の総資産が上限の{MAX}円を超えます。追加投資額は1〜{available}円の整数で入力してください"
+        );
+        let mut funded = self.clone();
+        funded.data.cash += deposit;
         let evaluated = funded.evaluate(day)?;
         let minimum: u64 = self
             .plan
@@ -94,8 +107,22 @@ impl Input {
             );
             let required = asset.minimum_yen.saturating_sub(current);
             deficits.push(row.target.saturating_sub(current + required));
+            // With no bands the normal report omits its per-asset decision.
+            // Use the funded value (including the entire deposit for cash).
+            let reason_at_deposit = if let Some(t) = &row.tolerance {
+                t.reason
+            } else if row.value < asset.minimum_yen {
+                Reason::Minimum
+            } else if row.value > asset.ceiling(report.total) {
+                Reason::Cap
+            } else if row.value == row.target {
+                Reason::OnTarget
+            } else {
+                Reason::Unset
+            };
             rows.push(ContributionRow {
                 asset: row.asset.clone(),
+                reason_at_deposit,
                 current_yen: current,
                 target_yen: row.target,
                 added_yen: required,

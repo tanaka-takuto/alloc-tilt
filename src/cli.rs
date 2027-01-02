@@ -2,8 +2,11 @@ use alloc_tilt::*;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-const CONTRIBUTION_HELP: &str =
-    "input（calculate と同じオブジェクト）と deposit_yen（円単位の正の整数）を指定してください";
+fn contribution_help() -> String {
+    format!(
+        "input（calculate と同じオブジェクト）と deposit_yen（1〜{MAX}円の正の整数）を指定してください。入金後の総資産も{MAX}円以下にしてください"
+    )
+}
 
 fn balances(i: &Input) -> Value {
     let total = i.total();
@@ -65,9 +68,10 @@ pub fn run(args: &[String]) -> Result<Value> {
             let request: ContributionRequest = serde_json::from_reader(std::io::stdin().lock())
                 .map_err(|e| {
                     anyhow::anyhow!(
-                        "JSON の{}行{}列を確認してください。{CONTRIBUTION_HELP}",
+                        "JSON の{}行{}列を確認してください。{}",
                         e.line(),
-                        e.column()
+                        e.column(),
+                        contribution_help()
                     )
                 })?;
             return Ok(json!(
@@ -80,7 +84,7 @@ pub fn run(args: &[String]) -> Result<Value> {
         }
         ["--help"] => {
             return Ok(
-                json!({"commands":["calculate < input","contribute < request","simulate < scenario","show","template","validate < update","import < update","history","replay N","backfill < csv","backfill CONFIRMATION < csv"],"contribute":CONTRIBUTION_HELP}),
+                json!({"commands":["calculate < input","contribute < request","simulate < scenario","show","template","validate < update","import < update","history","replay N","backfill < csv","backfill CONFIRMATION < csv"],"contribute":contribution_help()}),
             );
         }
         ["backfill"] | ["backfill", _] => {
