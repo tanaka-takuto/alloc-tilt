@@ -5,6 +5,7 @@ use alloc_tilt::*;
 use anyhow::Result;
 use gpui::{App, Context, Div, SharedString, Window, div, prelude::*, px, relative, rgb};
 
+mod tolerance;
 const DRAFT_CONFLICT: &str =
     "下書きの作成後に履歴が変わりました。最新の記録から入力し直してください";
 
@@ -918,6 +919,7 @@ fn allocation_summary(input: &Input) -> Div {
                 .when(a.minimum_yen > 0, |d| {
                     d.child(minimum_label(a, Some(value)))
                 })
+                .when_some(a.tolerance_bp, |d, w| d.child(tolerance::setting(w)))
                 .child(bar(bp, 0x527cc1))
         }
     } else {
@@ -945,6 +947,7 @@ fn allocation_summary(input: &Input) -> Div {
                         .child(format!("{}%　{cap}{sensitivity}", percent(a.base_bp))),
                 )
                 .when(a.minimum_yen > 0, |d| d.child(minimum_label(a, None)))
+                .when_some(a.tolerance_bp, |d, w| d.child(tolerance::setting(w)))
                 .child(bar(a.base_bp, 0x118377))
         }
     }
@@ -978,13 +981,15 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
     };
     let wide = !narrow && r.total < 100_000_000;
     let cell = |s: String, w: f32| div().w(px(w)).flex_shrink_0().text_right().child(s);
-    let mut table = card().child(
-        line()
-            .gap_6()
-            .child(title(format!("買い増し　{}", money(sum(1)))))
-            .child(title(format!("売却　{}", money(sum(-1)))))
-            .child(muted("商品はご自身で選択")),
-    );
+    let mut table = card()
+        .when_some(r.rebalance, |d, value| d.child(tolerance::decision(value)))
+        .child(
+            line()
+                .gap_6()
+                .child(title(format!("買い増し　{}", money(sum(1)))))
+                .child(title(format!("売却　{}", money(sum(-1)))))
+                .child(muted("商品はご自身で選択")),
+        );
     if wide {
         table = table.child(
             line()
@@ -994,7 +999,7 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                 .child(cell("現在評価額".into(), 112.))
                 .child(cell("動的目標額".into(), 112.))
                 .child(cell("現在 → 目標".into(), 150.))
-                .child(cell("調整額".into(), 180.)),
+                .child(cell("売買・現金の提案".into(), 180.)),
         )
     }
     for (n, (row, a)) in r
@@ -1018,7 +1023,7 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
             }))
             .child(trade_text(row))
             .when_some(row.yen_adjustment, |d, delta| {
-                d.child(muted(format!("上限の調整分 {delta:+} 円")))
+                d.child(muted(format!("目標額の丸め調整 {delta:+} 円")))
             });
         let ratio = format!("{}% → {}%", percent(row.current_bp), percent(row.target_bp));
         let row_view = if wide {
@@ -1051,6 +1056,7 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
         };
         table = table
             .child(row_view.pt_2().border_t_1().border_color(rgb(0xdce6e8)))
+            .when_some(row.tolerance.as_ref(), |d, t| d.child(tolerance::status(t)))
             .when(a.minimum_yen > 0, |d| {
                 d.child(minimum_label(a, Some(row.value)))
             })
@@ -1278,6 +1284,7 @@ impl Dashboard {
         };
         view = view.child(
             card()
+                .when_some(r.rebalance, |d, value| d.child(tolerance::decision(value)))
                 .child(muted(format!(
                     "総資産　保有確認日 {}　保存済み #{}",
                     s.input.data.date, s.revision
@@ -1322,6 +1329,7 @@ impl Dashboard {
                     .when(a.minimum_yen > 0, |d| {
                         d.child(minimum_label(a, Some(row.value)))
                     })
+                    .when_some(row.tolerance.as_ref(), |d, t| d.child(tolerance::status(t)))
                     .child(bar(row.current_bp, 0x527cc1))
                     .child(bar(row.target_bp, 0x118377)),
             );

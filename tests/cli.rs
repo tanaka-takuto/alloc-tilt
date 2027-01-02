@@ -71,6 +71,26 @@ fn workflow() {
     let sample = first["snapshot"]["input"].clone();
     let r = run("calculate", &sample, true);
     assert_eq!(first["snapshot"]["report"], r);
+    let mut tolerated = sample.clone();
+    for a in tolerated["plan"]["assets"].as_array_mut().unwrap() {
+        a["tolerance_bp"] = json!(700);
+    }
+    let inside = run("calculate", &tolerated, true);
+    assert_eq!(inside["rebalance"], "within");
+    assert_eq!(inside["rows"][1]["trade"], 0);
+    assert_eq!(
+        inside["rows"][1]["tolerance"]["gap_yen"],
+        r["rows"][1]["trade"]
+    );
+    tolerated["plan"]["assets"][1]["tolerance_bp"] = json!(200);
+    let outside = run("calculate", &tolerated, true);
+    assert_eq!(outside["rebalance"], "to_target");
+    assert_eq!(outside["rows"][0]["tolerance"]["reason"], "funding");
+    assert_eq!(outside["rows"][1]["tolerance"]["reason"], "below");
+    for invalid in [json!(-1), json!(0.1), json!(10001), json!("2")] {
+        tolerated["plan"]["assets"][1]["tolerance_bp"] = invalid;
+        run("calculate", &tolerated, false);
+    }
     let mut limited = sample.clone();
     limited["plan"]["assets"][0]["minimum_yen"] = json!(300000);
     let result = run("calculate", &limited, true);

@@ -95,9 +95,14 @@ pub fn run(args: &[String]) -> Result<Value> {
 let action=match (row.asset==CASH,row.trade.signum()){
 (_,0)=>"調整不要",(true,1)=>"残高増",(true,_)=>"残高減",(_,1)=>{buys+=row.trade;"買い増し"},_=>{sales-=row.trade;"売却"}};
 let change=history.iter().rev().nth(1).and_then(|prev|s.input.change(&prev.snapshot.input,&row.asset));
-json!({"asset":row.asset,"value":row.value,"target":row.target,"action":action,"yen":row.trade.unsigned_abs(),"change":change})
+let mut item=json!({"asset":row.asset,"value":row.value,"target":row.target,"action":action,"yen":row.trade.unsigned_abs(),"change":change});
+if let Some(t)=&row.tolerance {item["tolerance"]=json!(t);}
+item
 }).collect::<Vec<_>>();
                 result["rebalance"] = json!({"rows":rows,"buy":buys,"sell":sales});
+                if let Some(decision) = r.rebalance {
+                    result["rebalance"]["decision"] = json!(decision);
+                }
                 result["entry"] = json!(last)
             }
             Ok(result)
