@@ -134,6 +134,12 @@ fn enter_follows_visible_amounts_and_respects_composition(cx: &mut gpui::TestApp
     cx.simulate_keystrokes("end shift-left shift-left cmd-v");
     cx.run_until_parked();
     view.read_with(cx, |s, cx| assert_eq!(s.form.account.text(0, cx), "1242"));
+    for digits in [" 42 ", "４２\r\n", "\t42\n", "　４２　"] {
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(digits.into())));
+        cx.simulate_keystrokes("end shift-left shift-left cmd-v");
+        cx.run_until_parked();
+        view.read_with(cx, |s, cx| assert_eq!(s.form.account.text(0, cx), "1242"));
+    }
     let cash = view.read_with(cx, |s, _| s.form.account.inputs[0].clone());
     cx.update(|w, cx| {
         cash.update(cx, |f, cx| {
@@ -155,7 +161,7 @@ fn enter_follows_visible_amounts_and_respects_composition(cx: &mut gpui::TestApp
         assert_eq!(s.form.products[0].text(1, cx), "1234");
         assert_eq!(s.form.draft_total(cx), Some(301373));
     });
-    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("９".into())));
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("９\r\n".into())));
     cx.simulate_keystrokes("end shift-left cmd-v");
     cx.run_until_parked();
     view.read_with(cx, |s, cx| {
@@ -437,6 +443,22 @@ impl Dashboard {
                 && !(baseline == "前回" && saved.is_some_and(|p| p.value == prior.value))
             {
                 head = head.child(muted(format!("{baseline} {}", money(prior.value))))
+            }
+            if quote.is_ok()
+                && !(baseline == "前回" && saved.is_some_and(|p| p.quote == prior.quote))
+            {
+                match (price, &prior.quote) {
+                    (None, Some(prev)) => {
+                        head = head.child(muted(format!(
+                            "{baseline}の基準価額 {} → 未登録",
+                            money(prev.nav)
+                        )))
+                    }
+                    (Some(_), None) => {
+                        head = head.child(muted(format!("{baseline}は未登録・価格を追加")))
+                    }
+                    _ => {}
+                }
             }
             if let (Some(q), Some(prev)) = (price, &prior.quote) {
                 let saved_q = saved.and_then(|p| p.quote.as_ref());

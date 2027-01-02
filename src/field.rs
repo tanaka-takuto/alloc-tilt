@@ -210,13 +210,17 @@ impl TextInput {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             // A currency expression is a balance. Plain digits can correct selected places.
+            let text = if self.yen { text.trim() } else { &text };
+            if self.yen && text.is_empty() {
+                return;
+            }
             let digits = !text.is_empty()
                 && text
                     .chars()
                     .all(|c| c.is_ascii_digit() || ('０'..='９').contains(&c));
             let range = (self.yen && (self.selected_range.is_empty() || !digits))
                 .then(|| 0..self.content.encode_utf16().count());
-            self.replace_text_in_range(range, &text.replace("\n", " "), window, cx);
+            self.replace_text_in_range(range, &text.replace(['\r', '\n'], " "), window, cx);
         }
     }
 
