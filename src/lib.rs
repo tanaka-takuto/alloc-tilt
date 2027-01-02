@@ -25,6 +25,7 @@ fn named_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 mod bounds;
+pub use tolerance::{Reason, Rebalance, Tolerance};
 mod inverse;
 mod weighted;
 pub use inverse::Curve;
@@ -125,6 +126,7 @@ record!(Plan { #[serde(default,skip_serializing_if="Strategy::legacy")] strategy
 record!(Schedule {first_yen:u64, points:Vec<AllocationPoint>});
 record!(AllocationPoint { total_yen:u64, allocations:Vec<Allocation> });
 mod schedule;
+mod tolerance;
 record!(Allocation {
     asset: String,
     base_bp: u64
@@ -135,7 +137,7 @@ fn is_zero(n: &u64) -> bool {
 fn unlimited() -> u64 {
     FULL
 }
-record!(Asset {name:String, index:String, base_bp:u64, #[serde(default="unlimited")]cap_bp:u64, #[serde(default,skip_serializing_if="is_zero")]minimum_yen:u64, steps:Vec<Step>,#[serde(default,skip_serializing_if="Sensitivity::standard")]sensitivity:Sensitivity});
+record!(Asset {name:String, index:String, base_bp:u64, #[serde(default="unlimited")]cap_bp:u64, #[serde(default,skip_serializing_if="is_zero")]minimum_yen:u64, #[serde(default,skip_serializing_if="Option::is_none")]tolerance_bp:Option<u64>, steps:Vec<Step>,#[serde(default,skip_serializing_if="Sensitivity::standard")]sensitivity:Sensitivity});
 record!(Step {
     drop_bp: u64,
     add_bp: u64
@@ -175,8 +177,8 @@ record!(Input {
     #[serde(default = "Data::absent", skip_serializing_if = "Data::missing")]
     data: Data
 });
-record!(Report {total:u64, requested_bp:u64, funded_bp:u64, rows:Vec<Row>});
-record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,drop_bp:u64,matched:Option<Step>,requested_bp:u64,#[serde(default,skip_serializing_if="Option::is_none")]target_pct_1e5:Option<u64>,#[serde(default,skip_serializing_if="Option::is_none")]cap_applied:Option<bool>,#[serde(default,skip_serializing_if="is_zero")]shortfall_yen:u64,#[serde(default,skip_serializing_if="Option::is_none")]yen_adjustment:Option<i64>});
+record!(Report {total:u64, requested_bp:u64, funded_bp:u64, rows:Vec<Row>,#[serde(default,skip_serializing_if="Option::is_none")]rebalance:Option<Rebalance>});
+record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,#[serde(default,skip_serializing_if="Option::is_none")]tolerance:Option<Tolerance>,drop_bp:u64,matched:Option<Step>,requested_bp:u64,#[serde(default,skip_serializing_if="Option::is_none")]target_pct_1e5:Option<u64>,#[serde(default,skip_serializing_if="Option::is_none")]cap_applied:Option<bool>,#[serde(default,skip_serializing_if="is_zero")]shortfall_yen:u64,#[serde(default,skip_serializing_if="Option::is_none")]yen_adjustment:Option<i64>});
 pub const CASH: &str = "現金";
 pub const FULL: u64 = 10000;
 pub const MAX: u64 = 9_000_000_000_000_000;
@@ -265,7 +267,9 @@ fn distribute(total: u64, weights: &[u64]) -> Vec<u64> {
 }
 impl Plan {
     pub fn version(&self) -> u32 {
-        if self.schedule.is_some() {
+        if self.has_tolerance() {
+            7
+        } else if self.schedule.is_some() {
             6
         } else if self.has_minimum() {
             5
@@ -357,6 +361,10 @@ impl Input {
                 a.minimum_yen <= MAX && (weighted || a.minimum_yen == 0),
                 "{number} の最低保有額を確認してください（商品別方式のみ、最大{MAX}円）"
             );
+            ensure!(
+                a.tolerance_bp.is_none_or(|v| weighted && v <= FULL),
+                "{number} の許容幅は商品別方式で0〜100ポイントです"
+            );
             let cash = a.name == CASH;
             ensure!(
                 (!cash && !plan.strategy.legacy()) || a.sensitivity.standard(),
@@ -428,6 +436,7 @@ impl Input {
                 shortfall_yen: 0,
                 yen_adjustment: None,
                 trade: 0,
+                tolerance: None,
                 drop_bp,
                 matched,
                 requested_bp,
@@ -529,8 +538,9 @@ impl Input {
             total > 0,
             "総資産額が0円です。数量または現金を入力してください"
         );
+        let mut rebalance = None;
         let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
-            let (weights, targets) = if plan.has_minimum() || plan.schedule.is_some() {
+            let (weights, targets) = if plan.needs_bounds() {
                 bounds::allocate(self, &mut rows, total)?
             } else {
                 let weights = if weighted {
@@ -548,6 +558,9 @@ impl Input {
             {
                 row.target_bp = bp;
                 row.target_pct_1e5 = Some(pct);
+            }
+            if plan.has_tolerance() {
+                rebalance = Some(tolerance::judge(plan, &mut rows, &weights, &targets, total));
             }
             (0, 0, targets)
         } else {
@@ -571,9 +584,14 @@ impl Input {
             r.shortfall_yen = a.minimum_yen.saturating_sub(r.value);
             r.current_bp = ratio;
             r.target = target;
-            r.trade = target as i64 - r.value as i64;
+            r.trade = if rebalance == Some(Rebalance::Within) {
+                0
+            } else {
+                target as i64 - r.value as i64
+            };
         }
         Ok(Some(Report {
+            rebalance,
             total,
             requested_bp,
             funded_bp,

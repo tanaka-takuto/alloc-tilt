@@ -21,7 +21,7 @@ pub fn legacy_sample() -> Input {
                 name: CASH.into(),
                 index: String::new(),
                 base_bp: 2000,
-                minimum_yen: 0,
+                minimum_yen: 0, tolerance_bp: None,
             cap_bp: 10000,
                 steps: vec![],
             }],
@@ -45,7 +45,7 @@ pub fn legacy_sample() -> Input {
             name: name.into(),
             index: format!("{name}指数・未調整終値・1倍"),
             base_bp: base,
-            minimum_yen: 0,
+            minimum_yen: 0, tolerance_bp: None,
             cap_bp: base + 1000,
             steps: vec![
                 Step {

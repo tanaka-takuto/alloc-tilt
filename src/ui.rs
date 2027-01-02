@@ -515,6 +515,7 @@ impl Dashboard {
                 "現金の基本配分（%）",
                 "現金の上限（%・任意）",
                 "最低保有額（円・任意）",
+                "許容幅（±ポイント・任意）",
             ],
         )));
         for (n, f) in self.form.assets.iter().enumerate() {
@@ -566,6 +567,7 @@ impl Dashboard {
                             "基本配分（%）",
                             "配分上限（%・任意）",
                             "最低保有額（円・任意）",
+                            "許容幅（±ポイント・任意）",
                         ],
                     ))
                     .child(self.slider(n, cx))
@@ -690,6 +692,7 @@ impl Dashboard {
                 "現金残高（円）",
                 "確認日（YYYY-MM-DD）",
                 "保有状況の取得元",
+                "",
                 "",
                 "",
                 "",
@@ -2522,7 +2525,7 @@ fn minimum_stays_visible_without_prices(cx: &mut gpui::TestAppContext) {
             .center();
         cx.simulate_click(menu, Default::default());
         cx.run_until_parked();
-        for _ in 0..17 {
+        for _ in 0..21 {
             cx.simulate_keystrokes("tab")
         }
         cx.simulate_keystrokes("end");

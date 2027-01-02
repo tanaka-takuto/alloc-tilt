@@ -12,14 +12,14 @@ fn bp(s: &str) -> Result<u64> {
     let (whole, fraction) = s.split_once('.').unwrap_or((s, ""));
     ensure!(
         whole.len() <= 3 && fraction.len() <= 2 && fraction.bytes().all(|b| b.is_ascii_digit()),
-        "配分・下落率は小数第2位までです"
+        "数値は小数第2位までです"
     );
     let v = whole
         .parse::<u64>()
-        .map_err(|_| anyhow::anyhow!("配分・下落率に数値を入力してください"))?
+        .map_err(|_| anyhow::anyhow!("数値を入力してください"))?
         * 100
         + format!("{fraction:0<2}").parse::<u64>()?;
-    ensure!(v <= FULL, "配分・下落率は100以下です");
+    ensure!(v <= FULL, "数値は100以下です");
     Ok(v)
 }
 #[derive(IntoElement)]
@@ -153,6 +153,7 @@ impl<const N: usize> Fields<N> {
                 .filter(|(_, label)| !label.is_empty())
                 .map(|(f, label)| {
                     let help = match label {
+"許容幅（±ポイント・任意）"=>Some("目標50%で2なら48〜52%を許容。空欄は1円の差でも調整します。"),
                         "配分上限（%・任意）" | "現金の上限（%・任意）" => {
                             Some("上限を超えた分は他の資産に配ります。空欄なら上限なしです。")
                         }
@@ -235,8 +236,8 @@ pub struct Form {
     pub first: Option<Fields<1>>,
     pub points: Vec<PointFields>,
     pub scroll: gpui::ScrollHandle,
-    pub account: Fields<6>,
-    pub assets: Vec<Fields<4>>,
+    pub account: Fields<7>,
+    pub assets: Vec<Fields<5>>,
     pub products: Vec<Fields<7>>,
 }
 impl Form {
@@ -302,6 +303,7 @@ impl Form {
                     String::new(),
                     String::new(),
                     String::new(),
+                    String::new(),
                 ],
                 cx,
             ),
@@ -354,12 +356,21 @@ impl Form {
                     percent(cash.base_bp),
                     cap(cash),
                     minimum(cash),
+                    cash.tolerance_bp.map(percent).unwrap_or_default(),
                 ],
                 cx,
             );
             for a in input.plan.assets.iter().skip(1) {
-                let mut row =
-                    Fields::new([a.name.clone(), percent(a.base_bp), cap(a), minimum(a)], cx);
+                let mut row = Fields::new(
+                    [
+                        a.name.clone(),
+                        percent(a.base_bp),
+                        cap(a),
+                        minimum(a),
+                        a.tolerance_bp.map(percent).unwrap_or_default(),
+                    ],
+                    cx,
+                );
                 row.sensitivity = a.sensitivity;
                 form.assets.push(row);
             }
@@ -478,7 +489,8 @@ impl Form {
                 s.parse::<u64>().context("0以上の整数を入力してください")
             }
         };
-        let [_, _, _, base, cap, min] = self.account.read(cx);
+        let [_, _, _, base, cap, min, width] = self.account.read(cx);
+        let tolerance = |s: &str| (!s.is_empty()).then(|| bp(s)).transpose();
         let limit = |s: &str| if s.is_empty() { Ok(FULL) } else { bp(s) };
         let mut assets = vec![Asset {
             sensitivity: Sensitivity::One,
@@ -486,11 +498,12 @@ impl Form {
             index: String::new(),
             base_bp: bp(&base).context("現金の基本配分")?,
             minimum_yen: minimum(&min).context("現金の最低保有額")?,
+            tolerance_bp: tolerance(&width).context("現金の許容幅")?,
             cap_bp: limit(&cap).context("現金の上限")?,
             steps: vec![],
         }];
         for (n, row) in self.assets.iter().enumerate() {
-            let [name, base, cap, min] = row.read(cx);
+            let [name, base, cap, min, width] = row.read(cx);
             let number = n + 1;
             assets.push(Asset {
                 sensitivity: row.sensitivity,
@@ -499,6 +512,8 @@ impl Form {
                 base_bp: bp(&base).with_context(|| format!("資産 {number} の基本配分"))?,
                 minimum_yen: minimum(&min)
                     .with_context(|| format!("資産 {number} の最低保有額"))?,
+                tolerance_bp: tolerance(&width)
+                    .with_context(|| format!("資産 {number} の許容幅"))?,
                 cap_bp: limit(&cap).with_context(|| format!("資産 {number} の上限"))?,
                 steps: vec![],
             });
@@ -546,7 +561,7 @@ impl Form {
         })
     }
     pub fn read(&self, cx: &App) -> Result<Input> {
-        let [cash, date, source, _, _, _] = self.account.read(cx);
+        let [cash, date, source, _, _, _, _] = self.account.read(cx);
         let mut data = Data {
             cash: cash
                 .parse()
@@ -644,6 +659,8 @@ fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
         strategy.plan.products.clear();
         strategy.plan.assets[0].minimum_yen = 100000;
         strategy.plan.assets[1].minimum_yen = MAX;
+        strategy.plan.assets[0].tolerance_bp = Some(0);
+        strategy.plan.assets[1].tolerance_bp = Some(215);
         let form = Form::new(Some(&strategy), cx);
         assert_eq!(form.allocation(cx).unwrap(), strategy);
         assert!(strategy.evaluate(today()).unwrap().is_none());

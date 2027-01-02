@@ -100,7 +100,7 @@ impl Input {
         self.plan.constraint_error(self.total()?)
     }
     pub fn unavailable(&self, day: Date) -> Option<String> {
-        if (self.plan.has_minimum() || self.plan.schedule.is_some())
+        if self.plan.needs_bounds()
             && let Some(reason) = self.minimum_error()
         {
             if !self.data.missing() && fresh(&self.data.date, &self.data.source, day).is_err() {
