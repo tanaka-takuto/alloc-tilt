@@ -100,9 +100,10 @@ impl Input {
         self.plan.constraint_error(self.total()?)
     }
     pub fn unavailable(&self, day: Date) -> Option<String> {
-        if self.plan.needs_bounds()
-            && let Some(reason) = self.minimum_error()
-        {
+        self.unavailable_with_bounds(day, self.plan.needs_bounds())
+    }
+    pub(super) fn unavailable_with_bounds(&self, day: Date, bounds: bool) -> Option<String> {
+        if bounds && let Some(reason) = self.minimum_error() {
             if !self.data.missing() && fresh(&self.data.date, &self.data.source, day).is_err() {
                 return Some(format!("{reason}。保有状況の確認日を更新してください"));
             }

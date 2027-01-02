@@ -142,8 +142,9 @@ pub fn run(args: &[String]) -> Result<Value> {
     );
     match args.as_slice() {
         ["show"] => {
-            let reason = s.input.unavailable(today());
-            let report = s.report.as_ref().filter(|_| reason.is_none());
+            let current = s.current_report(today());
+            let report = current.as_deref().ok();
+            let reason = current.as_ref().err();
             let mut result = json!({"revision":s.revision,"input":s.input.current(),"stale":s.report.is_some() && reason.is_some(),"allocation_only":s.input.data.missing(),"reason":reason,"total":s.input.total(),"balances":balances(&s.input),"report":report});
             include_strategy(&mut result, &s.input);
             if let Some(r) = report {

@@ -276,7 +276,7 @@ impl Plan {
         } else if self.has_minimum() {
             5
         } else if self.strategy == Strategy::Weighted {
-            4
+            if self.needs_bounds() { 8 } else { 4 }
         } else if self.assets.iter().any(|a| !a.sensitivity.standard()) {
             3
         } else {
@@ -322,7 +322,17 @@ impl Input {
         self.evaluate_shocked(as_of, &[])
     }
     fn evaluate_shocked(&self, as_of: Date, shocks: &[Shock]) -> Result<Option<Report>> {
+        self.evaluate_version(as_of, shocks, self.plan.version())
+    }
+    fn evaluate_version(
+        &self,
+        as_of: Date,
+        shocks: &[Shock],
+        version: u32,
+    ) -> Result<Option<Report>> {
         let Self { plan, data } = self;
+        // Format 4 capped ratios before rounding, but did not cap whole yen.
+        let bounds = version != 4 && plan.needs_bounds();
         let weighted = plan.strategy == Strategy::Weighted;
         let allocation_only = weighted && data.missing() && plan.products.is_empty();
         if !allocation_only {
@@ -536,7 +546,7 @@ impl Input {
             row.base_bp = base;
             row.target_bp = row.base_bp;
         }
-        if weighted && self.unavailable(as_of).is_some() {
+        if weighted && self.unavailable_with_bounds(as_of, bounds).is_some() {
             return Ok(None);
         }
         ensure!(
@@ -545,7 +555,7 @@ impl Input {
         );
         let mut rebalance = None;
         let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
-            let (weights, targets) = if plan.needs_bounds() {
+            let (weights, targets) = if bounds {
                 let (weights, targets, decision) =
                     bounds::allocate(self, &mut rows, total, shocks)?;
                 rebalance = decision;

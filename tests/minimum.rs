@@ -84,6 +84,23 @@ fn infeasible_constraints_never_trade() {
     assert!(Curve::new(&i, 1).is_none());
 }
 #[test]
+fn cap_alone_must_hold_after_yen_rounding() {
+    let mut i = flat();
+    i.data.cash = 1;
+    for p in &mut i.data.positions {
+        p.value = 3;
+    }
+    i.plan.assets[1].cap_bp = 5000;
+    assert_eq!(targets(&i), [2, 3, 2]);
+    let simulated = i.simulate(today(), &[]).unwrap();
+    assert_eq!(simulated.simulated.report.unwrap().rows[1].target, 3);
+    i.plan.assets[0].cap_bp = 2000;
+    i.plan.assets[2].cap_bp = 3000;
+    assert!(i.evaluate(today()).unwrap().is_none());
+    assert!(i.unavailable(today()).unwrap().contains("1円分不足"));
+}
+
+#[test]
 fn whole_yen_capacity_and_largest_remainder() {
     let mut i = flat();
     i.data.cash = 1;
