@@ -1,6 +1,7 @@
 use gpui::AnimationExt;
 mod allocation_plot;
 mod backfill;
+mod contribution;
 mod crash;
 mod graphs;
 mod icon;
@@ -38,6 +39,7 @@ pub struct Dashboard {
 }
 #[derive(Default)]
 struct Session {
+    deposit: Option<gpui::Entity<crate::field::TextInput>>,
     terminal: terminal::Panel,
     batches: Vec<Batch>,
     manual: Option<backfill::Manual>,
@@ -1494,6 +1496,7 @@ impl Dashboard {
         }
     }
     fn navigate(&mut self, n: usize, cx: &mut App) {
+        self.state.deposit = None;
         self.error.clear();
         self.state.validating = false;
         self.state.validating_allocation = false;
@@ -1898,6 +1901,17 @@ impl Render for Dashboard {
             ),
             Page::Settings => (7, self.settings(cx)),
             Page::Crash(c) => (10, c.view(&self.history, compact, cx)),
+            Page::Rebalance if self.state.deposit.is_some() && !self.history.is_empty() => {
+                let s = &self.history.last().unwrap().snapshot;
+                nav = nav.child(muted(format!(
+                    "保存済み #{}　保有確認日 {}",
+                    s.revision, s.input.data.date
+                )));
+                (
+                    8,
+                    contribution::view(&s.input, self.state.deposit.as_ref().unwrap(), cx),
+                )
+            }
             Page::Start | Page::Rebalance
                 if self.history.last().is_some_and(|e| {
                     e.snapshot.report.is_none() || e.snapshot.input.unavailable(today()).is_some()
@@ -1922,6 +1936,12 @@ impl Render for Dashboard {
                             Ok(())
                         })))
                         .when(
+                            matches!(self.page, Page::Rebalance)
+                                && !latest.input.data.missing()
+                                && latest.input.plan.strategy == Strategy::Weighted,
+                            |d| d.child(contribution::open(cx)),
+                        )
+                        .when(
                             active == 0
                                 && (latest.input.total().is_some()
                                     || !self.state.batches.is_empty()),
@@ -1938,12 +1958,12 @@ impl Render for Dashboard {
                 )));
                 (
                     8,
-                    detail(
+                    stack().child(contribution::open(cx)).child(detail(
                         &s.input,
                         s.report.as_ref().unwrap(),
                         narrow,
                         prior(&self.history, s.revision),
-                    ),
+                    )),
                 )
             }
             Page::Start if !self.history.is_empty() => {
