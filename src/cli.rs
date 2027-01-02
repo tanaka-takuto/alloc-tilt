@@ -89,7 +89,26 @@ pub fn run(args: &[String]) -> Result<Value> {
         ["validate" | "import"] => Some(serde_json::from_reader(std::io::stdin().lock())?),
         _ => None,
     };
-    let store = Store::open()?;
+    // An older read-only installation may not allow creation of the
+    // initialization receipt. Reopen without creation for queries only.
+    let store = match Store::open() {
+        Err(e)
+            if args != ["import"]
+                && (e.downcast_ref::<rustix::io::Errno>().is_some_and(|v| {
+                    matches!(
+                        *v,
+                        rustix::io::Errno::ACCESS
+                            | rustix::io::Errno::PERM
+                            | rustix::io::Errno::ROFS
+                    )
+                }) || e
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|v| v.kind() == std::io::ErrorKind::PermissionDenied)) =>
+        {
+            Store::open_existing()?
+        }
+        other => other?,
+    };
     let (history, batches) = store.records()?;
     if args == ["history"] {
         let mut rows=history.iter().map(|e|{

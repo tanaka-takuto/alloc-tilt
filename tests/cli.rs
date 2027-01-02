@@ -32,6 +32,24 @@ use std::{
     process::{Command, Stdio},
 };
 #[test]
+fn read_only_legacy_queries() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    seed(&home);
+    let base = home.path().join("Library/Application Support/Alloc Tilt");
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o500)).unwrap();
+    for args in ["history", "show", "replay 1", "template"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+            .env("HOME", home.path())
+            .args(args.split_whitespace())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+    }
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
 fn workflow() {
     let home = tempfile::tempdir().unwrap();
     let run = |cmd: &str, input: &Value, success: bool| {
