@@ -101,8 +101,7 @@ esac
   assert.ok(calls.includes("--title v" + version + " --notes"));
   assert.match(run("new", "v0.0.9"), /generate-notes .* -f previous_tag_name=v0\.0\.9/);
   const body = readFileSync(join(dir, "body"), "utf8");
-  assert.match(body, /^Apple Silicon \/ macOS 15 以降。Developer ID 署名・公証なし。/);
-  assert.ok(body.endsWith("\n\n## Changes\n\n* Example #42\n\n<!-- alloc-tilt:" + sha + " -->"));
+  assert.equal(body, `## Changes\n\n* Example #42\n\n<!-- alloc-tilt:${sha} -->`);
   const retry = run("resume");
   assert.doesNotMatch(retry, /generate-notes|release create|--notes/);
   assert.match(retry, /release upload[\s\S]*release edit/);

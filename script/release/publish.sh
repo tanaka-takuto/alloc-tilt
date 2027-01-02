@@ -20,9 +20,7 @@ else
         fields+=(-f "previous_tag_name=$PREVIOUS_TAG")
     fi
     body=$(gh api "$repo/releases/generate-notes" --method POST "${fields[@]}" --jq .body)
-    notes="Apple Silicon / macOS 15 以降。Developer ID 署名・公証なし。初回起動の注意点は README をご確認ください。
-
-$body
+    notes="$body
 
 $marker"
     gh release create "$TAG" --draft --verify-tag --target "$GITHUB_SHA" --title "$TAG" --notes "$notes"
