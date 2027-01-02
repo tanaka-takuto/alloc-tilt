@@ -41,16 +41,42 @@ impl Input {
             .cash
             .checked_add(deposit)
             .context("現金が上限を超えています")?;
-        // Use whole-yen cap enforcement even for plans predating tolerance.
-        // A zero-width band cannot suppress any nonzero gap on these plans.
-        if !funded.plan.needs_bounds()
-            && let Some(cash) = funded.plan.assets.first_mut()
+        let evaluated = funded.evaluate(day)?;
+        let minimum: u64 = self
+            .plan
+            .assets
+            .iter()
+            .zip(self.balances())
+            .map(|(asset, (_, current, _, _))| asset.minimum_yen.saturating_sub(current))
+            .sum();
+        ensure!(
+            minimum <= deposit,
+            "既存残高を維持して最低保有額を満たすには追加資金が{}円不足しています",
+            minimum - deposit
+        );
+        let mut report = evaluated.with_context(|| {
+            funded
+                .unavailable(day)
+                .unwrap_or_else(|| "保有資産を確認してください".into())
+        })?;
+        // Older reports can round a fractional cap upward. Only in that case,
+        // redistribute whole yen without changing the plan's root precision.
+        if report
+            .rows
+            .iter()
+            .zip(&self.plan.assets)
+            .any(|(row, asset)| row.target > asset.ceiling(report.total))
         {
-            cash.tolerance_bp = Some(0);
+            if let Some(reason) = self.plan.yen_constraint_error(report.total) {
+                anyhow::bail!(reason);
+            }
+            let (_, targets, _) = bounds::allocate(&funded, &mut report.rows, report.total, &[])?;
+            for (row, target) in report.rows.iter_mut().zip(targets) {
+                row.target = target;
+            }
         }
-        let report = funded.calculate(day)?;
         let within = self.plan.has_tolerance() && report.rebalance == Some(Rebalance::Within);
-        let mut remaining = deposit;
+        let remaining = deposit - minimum;
         let mut rows = Vec::new();
         let mut deficits = Vec::new();
         for (row, asset) in report.rows.iter().zip(&self.plan.assets) {
@@ -76,13 +102,6 @@ impl Input {
                 gap_yen: 0,
             });
         }
-        let minimum: u64 = rows.iter().map(|r| r.added_yen).sum();
-        ensure!(
-            minimum <= deposit,
-            "最低保有額を満たすには追加資金が{}円不足しています",
-            minimum - deposit
-        );
-        remaining -= minimum;
         let extras = if within {
             let mut cash_only = vec![0; rows.len()];
             cash_only[0] = remaining;

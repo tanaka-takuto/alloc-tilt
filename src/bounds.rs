@@ -15,6 +15,9 @@ impl Plan {
         if !self.needs_bounds() {
             return None;
         }
+        self.yen_constraint_error(total)
+    }
+    pub(super) fn yen_constraint_error(&self, total: u64) -> Option<String> {
         let minimum: u64 = self.assets.iter().map(|a| a.minimum_yen).sum();
         if minimum > total {
             return Some(format!(

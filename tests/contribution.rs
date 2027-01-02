@@ -13,6 +13,56 @@ fn flat(cash: u64, stock: u64, bond: u64) -> Input {
 }
 
 #[test]
+fn preserves_half_power_rounding_without_tolerance() {
+    let mut i = flat(0, 4, 4);
+    for (a, base) in i.plan.assets.iter_mut().zip([0, 4500, 5500]) {
+        a.base_bp = base;
+    }
+    i.plan.assets[1].sensitivity = Sensitivity::Half;
+    let q = i.data.positions[0].quote.as_mut().unwrap();
+    q.nav = 81;
+    q.peak.as_mut().unwrap().nav = 121;
+    let c = i.contribution(today(), 1).unwrap();
+    i.data.cash = 1;
+    let normal = i.calculate(today()).unwrap();
+    assert_eq!(c.rows[2].added_yen, 1);
+    for (row, expected) in c.rows.iter().zip(normal.rows) {
+        assert_eq!(row.target_yen, expected.target);
+    }
+}
+
+#[test]
+fn locked_balances_do_not_count_towards_missing_minimums() {
+    let mut i = flat(80, 5, 5);
+    i.plan.assets[1].minimum_yen = 60;
+    i.plan.assets[2].minimum_yen = 50;
+    assert!(
+        i.contribution(today(), 10)
+            .unwrap_err()
+            .to_string()
+            .contains("90円不足")
+    );
+}
+
+#[test]
+fn fractional_caps_cannot_be_rounded_up() {
+    let mut i = flat(0, 1, 1);
+    i.plan.assets[1].cap_bp = 5000;
+    let c = i.contribution(today(), 1).unwrap();
+    assert_eq!(c.rows[1].target_yen, 1);
+    assert_eq!(c.rows[1].added_yen, 0);
+    for a in &mut i.plan.assets {
+        a.cap_bp = a.base_bp;
+    }
+    assert!(
+        i.contribution(today(), 1)
+            .unwrap_err()
+            .to_string()
+            .contains("配分先")
+    );
+}
+
+#[test]
 fn minimum_then_proportional_deficits_without_selling() {
     let mut i = flat(40, 30, 10);
     i.plan.assets[2].minimum_yen = 20;
