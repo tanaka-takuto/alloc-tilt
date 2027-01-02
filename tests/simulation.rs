@@ -1,0 +1,129 @@
+use alloc_tilt::*;
+include!("support/fixtures.rs");
+fn shock(asset: &str, drop_bp: u64) -> Shock {
+    Shock {
+        asset: asset.into(),
+        drop_bp,
+    }
+}
+
+#[test]
+fn exact_price_and_multiple_products() {
+    let mut i = weighted_sample();
+    let mut product = i.plan.products[0].clone();
+    product.name = "二本目".into();
+    let mut pos = i.data.positions[0].clone();
+    pos.product = product.name.clone();
+    pos.value = 500000;
+    let q = pos.quote.as_mut().unwrap();
+    q.nav = 1;
+    q.peak.as_mut().unwrap().nav = 1;
+    q.peak.as_mut().unwrap().date = q.date.clone();
+    i.plan.products.push(product);
+    i.data.positions.push(pos);
+    let q = i.data.positions[0].quote.as_mut().unwrap();
+    q.nav = 8;
+    q.peak.as_mut().unwrap().nav = 10;
+    i.data.positions.reverse();
+    let original = i.clone();
+    let zero = i.simulate(today(), &[shock("海の株式", 0)]).unwrap();
+    assert_eq!(zero.current, zero.simulated);
+    assert_eq!(zero.current.report, Some(i.calculate(today()).unwrap()));
+    let s = i
+        .simulate(today(), &[shock("海の株式", 5000), shock("森の債券", 2500)])
+        .unwrap();
+    assert_eq!(s.loss_yen, 575000);
+    let r = s.simulated.report.unwrap();
+    assert_eq!(r.total, 925000);
+    assert_eq!(r.rows[0].value, 200000);
+    assert_eq!(r.rows[1].value, 500000);
+    assert_eq!(r.rows[1].drop_bp, 5500);
+    assert_eq!(r.rows[2].value, 225000);
+    assert_eq!(i, original);
+}
+#[test]
+fn constraints_and_interpolation() {
+    let mut i = weighted_sample();
+    i.plan.schedule = Some(Schedule {
+        first_yen: 500000,
+        points: vec![AllocationPoint {
+            total_yen: 1000000,
+            allocations: i
+                .plan
+                .assets
+                .iter()
+                .zip([3000, 5000, 2000])
+                .map(|(a, base_bp)| Allocation {
+                    asset: a.name.clone(),
+                    base_bp,
+                })
+                .collect(),
+        }],
+    });
+    i.plan.assets[1].cap_bp = 5500;
+    i.plan.assets[0].minimum_yen = 180000;
+    let s = i.simulate(today(), &[shock("海の株式", 5000)]).unwrap();
+    let r = s.simulated.report.unwrap();
+    assert_eq!(r.rows[0].base_bp, 2500);
+    assert!(r.rows[0].target >= 180000);
+    assert_eq!(r.rows[1].target, 412500);
+    i.plan.assets[1].minimum_yen = 450000;
+    let s = i.simulate(today(), &[shock("海の株式", 5000)]).unwrap();
+    assert!(s.current.report.is_some());
+    assert!(s.simulated.report.is_none() && s.simulated.funding.is_none());
+    assert!(s.simulated.reason.unwrap().contains("37500"));
+}
+#[test]
+fn invalid_and_missing() {
+    let mut i = weighted_sample();
+    for v in [
+        vec![shock(CASH, 0)],
+        vec![shock("金", 1)],
+        vec![shock("海の株式", FULL)],
+        vec![shock("海の株式", 1); 2],
+    ] {
+        assert!(i.simulate(today(), &v).is_err());
+    }
+    let s = i.simulate(today(), &[shock("海の株式", 9999)]).unwrap();
+    assert_eq!(s.simulated.report.unwrap().rows[1].value, 50);
+    i.data.positions[0].quote = None;
+    let s = i.simulate(today(), &[shock("海の株式", 1)]).unwrap();
+    assert!(s.simulated.reason.unwrap().contains("現在値"));
+    assert!(s.simulated.funding.is_none());
+}
+#[test]
+fn stdin_never_opens_store() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let home = tempfile::tempdir().unwrap();
+    for bp in [1000, 10000] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+            .arg("simulate")
+            .env("HOME", home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = Scenario {
+            input: weighted_sample(),
+            shocks: vec![shock("海の株式", bp)],
+        };
+        c.stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&input).unwrap())
+            .unwrap();
+        let output = c.wait_with_output().unwrap();
+        assert_eq!(output.status.success(), bp < FULL);
+        if bp < FULL {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["loss_yen"],
+                50000
+            );
+        }
+        assert_eq!(home.path().read_dir().unwrap().count(), 0);
+    }
+}

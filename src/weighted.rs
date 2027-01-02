@@ -220,7 +220,11 @@ pub struct Change {
     pub composition_pt_1e5: i64,
 }
 
-pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint>> {
+pub(super) fn raw_weights(
+    input: &Input,
+    rows: &mut [Row],
+    shocks: &[Shock],
+) -> Result<Vec<BigUint>> {
     let mut weights = Vec::new();
     let scale = BigUint::from(10u64).pow(80);
     let bases = input.plan.base_weights(rows.iter().map(|r| r.value).sum());
@@ -235,6 +239,12 @@ pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint
                 asset.name
             )
         })?;
+        // All quotes in an asset share the factor. Apply it exactly after
+        // weighting by the simulated yen values, without rounding NAV or changing ATH.
+        let remaining = match shocks.iter().find(|s| s.asset == asset.name) {
+            Some(s) => remaining * Fraction::new((FULL - s.drop_bp).into(), FULL.into()),
+            None => remaining,
+        };
         row.drop_bp = ((Fraction::one() - &remaining) * BigUint::from(FULL))
             .to_integer()
             .to_u64()
