@@ -63,6 +63,35 @@ fn isolated_settings() {
             assert!(plan.apply(false).is_err());
             assert!(plan.apply(true).is_err());
         }
+        action if action.starts_with("dangling-") || action.starts_with("copy-") => {
+            assert_eq!(plan.managed(), action.ends_with("repair"));
+            let dest = root.join(plan.name);
+            let target = root.join("user-profile");
+            plan.change(false, |path, after| {
+                if !after && action.starts_with("dangling-") {
+                    symlink("user-profile", path).unwrap();
+                } else if after && action.starts_with("copy-") {
+                    assert!(
+                        Command::new("/bin/cp")
+                            .arg("-p")
+                            .arg(path)
+                            .arg(&target)
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                    fs::rename(&target, path).unwrap();
+                }
+            })
+            .unwrap_err();
+            if action.starts_with("dangling-") {
+                assert_eq!(fs::read_link(dest).unwrap(), Path::new("user-profile"));
+                assert!(!target.exists());
+            } else {
+                assert!(dest.is_file());
+            }
+            assert!(!cli_install::inspect().unwrap().managed());
+        }
         action if action.starts_with("save-") => {
             assert_eq!(plan.managed(), action.ends_with("repair"));
             assert!(!plan.configured());
@@ -140,6 +169,25 @@ fn settings(home: &Path, action: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn never_follow_a_dangling_link_or_adopt_a_copy() {
+    for name in [".zshrc", ".zlogin"] {
+        for case in ["dangling", "copy"] {
+            let temp = fixture();
+            let original = home(temp.path());
+            if name == ".zlogin" {
+                fs::write(original.join(".zshrc"), "# existing").unwrap();
+            }
+            settings(&original, &format!("{case}-install"));
+            fs::remove_file(original.join(name)).unwrap();
+            settings(&original, "install");
+            let moved = original.with_file_name("Moved User");
+            fs::rename(original, &moved).unwrap();
+            settings(&moved, &format!("{case}-repair"));
+        }
+    }
 }
 
 #[test]

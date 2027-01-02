@@ -350,71 +350,71 @@ impl Plan {
         let move_exclusive = |from: &Path, to: &Path| {
             unix::renameat_with(unix::CWD, from, unix::CWD, to, RenameFlags::NOREPLACE)
         };
-        let prepared = if remove {
-            None
-        } else {
-            // Publish from an anonymous descriptor, never a replaceable name.
-            let mut file = tempfile::tempfile_in(stage)?;
-            let bytes = script(&self.directory);
-            file.write_all(&bytes)?;
-            let tag = stamp(&file, self.name, &bytes)?;
-            unix::fsetxattr(&file, ATTRIBUTE, &tag, XattrFlags::CREATE)?;
-            file.sync_all()?;
-            Some((file, bytes, tag))
-        };
+        if !remove {
+            // Detect unsupported filesystems before touching startup files.
+            let probe = tempfile::tempfile_in(stage)?;
+            unix::fsetxattr(&probe, ATTRIBUTE, &[0; 32], XattrFlags::CREATE)
+                .context("ホームで拡張属性を保存できません")?;
+        }
         if self.managed() {
             move_exclusive(&dest, &old)?;
         }
-        let result = (|| -> Result<()> {
+        let create = || -> Result<Option<File>> {
             if self.managed() {
                 ensure!(
                     read_profile(&old, self.name)?.1 == self.owned,
                     "元の設定が差し替えられました"
                 );
             }
-            if let Some((source, _, _)) = &prepared {
-                on_publish(&dest, false);
-                unix::fclonefileat(source,home,self.name,unix::CloneFlags::empty())
-                    .context("設定を新規作成できません。ファイルの競合または APFS の対応状況を確認してください")?;
+            if remove {
+                return Ok(None);
             }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            if self.managed() {
-                move_exclusive(&old, &dest)
-                    .with_context(|| format!("元の設定を {} に保管しました", old.display()))?;
+            on_publish(&dest, false);
+            // Pin ownership at creation. O_EXCL also rejects dangling links.
+            // Start read-only so another writer cannot edit a partial script.
+            let fd = unix::openat(
+                home,
+                self.name,
+                OFlags::CREATE
+                    | OFlags::EXCL
+                    | OFlags::NOFOLLOW
+                    | OFlags::CLOEXEC
+                    | OFlags::WRONLY
+                    | OFlags::APPEND,
+                unix::Mode::RUSR,
+            )
+            .context("設定ファイルを新規作成できません")?;
+            Ok(Some(fd.into()))
+        };
+        let mut file = match create() {
+            Ok(None) => return Ok(Some(old)),
+            Ok(Some(file)) => file,
+            Err(error) => {
+                if self.managed() {
+                    move_exclusive(&old, &dest)
+                        .with_context(|| format!("元の設定を {} に保管しました", old.display()))?;
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-        // Once published, an editor can save a replacement at any time.
-        // Neither move the destination nor restore over the editor's save.
-        if let Some((_source, contents, tag)) = prepared {
-            on_publish(&dest, true);
-            // A clone inherits the source tag but has a new inode. Verify
-            // the inherited tag, then bind ownership to the open clone.
-            let clone = open_profile(&dest)?;
-            let mut inherited = [0; 32];
-            let mut actual = Vec::new();
-            (&clone).take(LIMIT + 1).read_to_end(&mut actual)?;
-            ensure!(
-                actual == contents
-                    && unix::fgetxattr(&clone, ATTRIBUTE, &mut inherited[..]).ok()
-                        == Some(inherited.len())
-                    && tag == inherited,
-                "作成後に設定が変更されました。現在のファイルを残しました"
-            );
-            let stamp = stamp(&clone, self.name, &contents)?;
-            unix::fsetxattr(&clone, ATTRIBUTE, &stamp, XattrFlags::REPLACE)?;
-            let expected = Owned {
-                name: self.name,
-                contents,
-                stamp,
-            };
-            ensure!(
-                read_profile(&dest, self.name)?.1 == Some(expected),
-                "作成後に設定が変更されました。現在のファイルを残しました"
-            );
-        }
+        };
+        // After creation, only touch the original descriptor. A concurrent
+        // editor's save (including a copy with our xattr) must stay in place.
+        let contents = script(&self.directory);
+        let stamp = stamp(&file, self.name, &contents)?;
+        file.write_all(&contents)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        unix::fsetxattr(&file, ATTRIBUTE, &stamp, XattrFlags::CREATE)?;
+        file.sync_all()?;
+        on_publish(&dest, true);
+        let expected = Owned {
+            name: self.name,
+            contents,
+            stamp,
+        };
+        ensure!(
+            read_profile(&dest, self.name)?.1 == Some(expected),
+            "作成後に設定が変更されました。現在のファイルを残しました"
+        );
         Ok(self.managed().then_some(old))
     }
 }
