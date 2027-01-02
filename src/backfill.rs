@@ -81,7 +81,11 @@ fn aggregate(asset: &str) -> bool {
     // become part of an index name. Check joined terms too (合・計).
     let mut name = String::new();
     let mut ends = Vec::new();
-    for part in lower.split(['(', ')', '[', ']', '【', '】', '「', '」', '《', '》']) {
+    let mut outside_end = 0;
+    let mut depth = 0usize;
+    let open = ['(', '[', '【', '「', '《'];
+    let close = [')', ']', '】', '」', '》'];
+    for part in lower.split_inclusive(|c| open.contains(&c) || close.contains(&c)) {
         let start = name.len();
         name.extend(
             part.replace("計画面", "計 画面")
@@ -95,6 +99,14 @@ fn aggregate(asset: &str) -> bool {
                 return true;
             }
             ends.push(name.len());
+            if depth == 0 {
+                outside_end = name.len();
+            }
+        }
+        if part.ends_with(open) {
+            depth += 1;
+        } else if part.ends_with(close) {
+            depth = depth.saturating_sub(1);
         }
     }
     let qualifier = |offset: usize| {
@@ -114,8 +126,13 @@ fn aggregate(asset: &str) -> bool {
         })
         || name.match_indices("total").any(|(i, term)| {
             let offset = i + term.len();
+            let descriptor = qualifier(offset);
             ends.contains(&offset)
-                || !fund_descriptor(qualifier(offset))
+                || !fund_descriptor(descriptor)
+                // A note can follow a fund, but cannot hide another
+                // component of a sum, as in "Stock (JPY) + Bonds".
+                || outside_end > offset + descriptor.len()
+                || lower.split_once("total").is_some_and(|(_, tail)| tail.contains(['+', '&']))
                 || [
                     "valuation",
                     "value",
@@ -215,7 +232,15 @@ fn sum_marker(name: &str) -> bool {
         let after = &name[i + marker.len()..];
         // 計 can end any account or category name. Exclude compounds
         // where it belongs to the asset itself, even before a year or unit.
-        !before.ends_with(['時', '設', '会', '家', '統', '生'])
+        let count = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        if count.len() < after.len()
+            && ["銘柄", "件", "社", "口座"]
+                .iter()
+                .any(|unit| count.starts_with(unit))
+        {
+            return true;
+        }
+        !before.ends_with(['時', '設'])
             && !after.starts_with('量')
             && (!after.starts_with('画') || after.starts_with("画面"))
     })
