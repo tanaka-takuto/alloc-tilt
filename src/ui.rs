@@ -1934,6 +1934,8 @@ impl Render for Dashboard {
                 (
                     2,
                     stack()
+                        .when(i.data.positions.iter().any(|p|p.quote.as_ref().and_then(|q|q.peak.as_ref()).is_some_and(|p|p.date.is_empty())),|d|
+                            d.child(div().p_2().bg(rgb(0xffe9dc)).child("最高値の日付が空欄です。保存すると旧版では過去の履歴も開けなくなります。")))
                         .children(
                             self.peak_updates(cx)
                                 .into_iter()

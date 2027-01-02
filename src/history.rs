@@ -398,6 +398,16 @@ impl Input {
                             entry.snapshot.revision
                         );
                         if let Some(prior) = old_peak
+                            && prior.nav == peak.nav
+                            && prior.date.is_empty()
+                        {
+                            ensure!(
+                                peak.date.as_str() <= date,
+                                "{product} の最高値の日付は記録 #{} の価格日（{date}）以前にしてください",
+                                entry.snapshot.revision
+                            );
+                        }
+                        if let Some(prior) = old_peak
                             && checked_peaks.insert(product)
                         {
                             // A later revision on the same day can record a new
@@ -413,8 +423,7 @@ impl Input {
                             }
                             ensure!(
                                 if peak.nav == prior.nav {
-                                    peak.date == prior.date
-                                        || prior.date.is_empty() && peak.date.as_str() <= date
+                                    peak.date == prior.date || prior.date.is_empty()
                                 } else {
                                     peak.nav > prior.nav
                                         && (peak.date.as_str() > date
@@ -769,6 +778,42 @@ fn unknown_peak_date_can_be_completed_but_not_erase_a_known_date() {
     let second = store.save(Some(&first), weighted_sample()).unwrap();
     assert!(store.save(Some(&second), input).is_err());
     assert_eq!(store.load().unwrap(), [first, second]);
+}
+
+#[test]
+fn filling_peak_date_respects_first_observation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let ago = |days| (today() - time::Duration::days(days)).to_string();
+    let mut i = weighted_sample();
+    let q = i.data.positions[0].quote.as_mut().unwrap();
+    q.date = ago(5);
+    q.peak.as_mut().unwrap().date.clear();
+    let first = store.save(None, i.clone()).unwrap();
+    i.data.positions[0].quote.as_mut().unwrap().date = ago(2);
+    let second = store.save(Some(&first), i.clone()).unwrap();
+    i.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(4);
+    assert!(store.save(Some(&second), i.clone()).is_err());
+    i.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(6);
+    let third = store.save(Some(&second), i).unwrap();
+    assert_eq!(store.load().unwrap(), [first, second, third]);
 }
 
 #[test]

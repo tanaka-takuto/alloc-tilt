@@ -55,10 +55,20 @@ fn enter_follows_visible_amounts_and_respects_composition(cx: &mut gpui::TestApp
     cx.run_until_parked();
     cx.simulate_keystrokes("cmd-3");
     cx.run_until_parked();
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("￥１，２３４ 円".into()))
+    });
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| assert_eq!(s.form.account.text(0, cx), "1234"));
+    cx.simulate_keystrokes("left");
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| assert_eq!(s.form.account.text(0, cx), "1234"));
     let cash = view.read_with(cx, |s, _| s.form.account.inputs[0].clone());
     cx.update(|w, cx| {
         cash.update(cx, |f, cx| {
-            f.replace_and_mark_text_in_range(Some(0..6), "１２３", Some(3..3), w, cx)
+            f.replace_and_mark_text_in_range(Some(0..4), "１２３", Some(3..3), w, cx)
         });
         assert!(!view.update(cx, |s, cx| s.form.advance(w, cx)));
         cash.update(cx, |f, cx| f.replace_text_in_range(None, "１２３", w, cx));
@@ -174,7 +184,22 @@ impl Dashboard {
         let price = quote.as_ref().ok().and_then(Option::as_ref);
         let update = price.and_then(|q| update_label(f, q, cx));
         let value = f.text(1, cx).parse::<u64>().ok().filter(|v| *v <= MAX);
-        let old = previous.and_then(|i| i.data.positions.iter().find(|p| p.product == name));
+        let saved = self.history.last().and_then(|e| {
+            e.snapshot
+                .input
+                .data
+                .positions
+                .iter()
+                .find(|p| p.product == name)
+        });
+        let edited =
+            saved.is_some_and(|p| Some(p.value) != value || quote.as_ref().ok() != Some(&p.quote));
+        let old = if edited {
+            saved
+        } else {
+            previous.and_then(|i| i.data.positions.iter().find(|p| p.product == name))
+        };
+        let baseline = if edited { "保存済み" } else { "前回" };
         let mut head = stack().gap_1().flex_1().min_w(px(166.));
         if f.managing {
             head = head.child(f.render(&self.form.scroll, ["商品名", "", "", "", "", "", ""]));
@@ -191,12 +216,12 @@ impl Dashboard {
         }
         if let Some(old) = old {
             if value.is_some_and(|v| v != old.value) {
-                head = head.child(muted(format!("前回 {}", money(old.value))))
+                head = head.child(muted(format!("{baseline} {}", money(old.value))))
             }
             if quote.as_ref().is_ok_and(|q| q != &old.quote) {
                 head = head.child(muted(
                     old.quote.as_ref().map_or("価格を追加".into(), |q| {
-                        format!("前回の基準価額 {}", money(q.nav))
+                        format!("{baseline}の基準価額 {}", money(q.nav))
                     }),
                 ));
             }
@@ -424,11 +449,12 @@ impl Dashboard {
                     editor = editor.child(muted(format!("最高値　{}", p.source)))
                 }
                 if q.date != day {
+                    let nav = q.nav;
                     editor = editor.child(line().child(button(
                         format!("{day} の同額を確認"),
                         cx,
                         move |s, _| {
-                            s.form.products[n].rechecked = true;
+                            s.form.products[n].rechecked = Some((nav, day.clone()));
                             Ok(())
                         },
                     )))
@@ -471,7 +497,7 @@ impl Dashboard {
                         s.form.account.inputs[1] = crate::field::field(today().to_string(), cx);
                         Ok(())
                     }))
-                    .child(muted(self.form.account.text(2, cx))),
+                    .child(muted(self.form.balance_source(cx))),
             );
         if let Some(old) = &previous {
             let mut changes = vec![];
@@ -484,13 +510,26 @@ impl Dashboard {
                         q.peak.is_none() || q.date < (today() - time::Duration::days(7)).to_string()
                     })
                 });
+                let edited = self.history.last().is_some_and(|e| {
+                    e.snapshot
+                        .input
+                        .data
+                        .positions
+                        .iter()
+                        .find(|p| p.product == name)
+                        .is_some_and(|v| {
+                            Some(v.value) != p.text(1, cx).parse().ok()
+                                || q.as_ref().ok() != Some(&v.quote)
+                        })
+                });
                 if check
+                    || edited
                     || before.is_none_or(|v| {
                         Some(v.value) != p.text(1, cx).parse().ok()
                             || q.as_ref().ok() != Some(&v.quote)
                     })
                 {
-                    changes.push((!check, n, name))
+                    changes.push((!check, n, name, edited))
                 }
             }
             changes.sort();
@@ -499,9 +538,19 @@ impl Dashboard {
                     "前回からの変更・要確認　{}件",
                     changes.len()
                 )));
-                for (ok, n, name) in changes {
+                for (ok, n, name, edited) in changes {
                     summary = summary.child(button(
-                        format!("{} {}", if ok { "変更" } else { "要確認" }, name),
+                        format!(
+                            "{} {}",
+                            if !ok {
+                                "要確認"
+                            } else if edited {
+                                "編集中"
+                            } else {
+                                "変更"
+                            },
+                            name
+                        ),
                         cx,
                         move |s, _| {
                             s.form.products[n].expanded = !ok;
