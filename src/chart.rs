@@ -24,7 +24,9 @@ pub fn cap_text(cap: u64, row: &Row) -> String {
     format!(
         "上限 {}%・{}",
         percent(cap),
-        if row.cap_applied == Some(true) {
+        if row.yen_adjustment.is_some_and(|v| v < 0) && row.cap_applied == Some(false) {
+            "比率は未適用・円調整あり"
+        } else if row.cap_applied == Some(true) {
             "適用中"
         } else {
             "未適用"
@@ -38,7 +40,9 @@ pub fn plot(input: &Input, n: usize, row: &Row) -> Div {
     };
     let cap = input.plan.assets[n].cap_bp;
     let minimum = input.plan.assets[n].minimum_yen;
-    let floor = minimum as f64 / input.total().unwrap_or_default().max(1) as f64;
+    let total = input.total().unwrap_or_default().max(1);
+    let floor = minimum as f64 / total as f64;
+    let fixed = minimum > 0 && minimum as u128 * FULL as u128 == total as u128 * cap as u128;
     let pct = row.target_pct_1e5.unwrap_or_default();
     let current = pct as f64 / 10_000_000.;
     let plot = canvas(
@@ -139,7 +143,9 @@ pub fn plot(input: &Input, n: usize, row: &Row) -> Div {
                 .child("下落率 50%")
                 .child("100%未満"),
         )
-        .child(if minimum > 0 {
+        .child(if fixed {
+            format!("上下限が同じため {}%（{minimum} 円）に固定", percent(cap))
+        } else if minimum > 0 {
             format!("赤は現在、金は上限、青は最低保有額 {minimum} 円。ほかの価格は固定。")
         } else {
             "縦軸は動的目標。ほかの価格は固定。赤い点は現在、金色の線は上限。".into()

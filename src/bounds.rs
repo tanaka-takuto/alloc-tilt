@@ -36,7 +36,7 @@ impl Plan {
         }
         (capacity < total).then(|| {
             format!(
-                "円単位の配分上限と基本配分0%の制約により、配分先が{}円分不足しています",
+                "配分できる資産の上限を円単位に切り捨てると、配分先が{}円分不足しています",
                 total - capacity
             )
         })
@@ -59,7 +59,13 @@ pub(super) fn allocate(
     // yen ceilings if largest-remainder rounding would breach a cap.
     if yen.iter().zip(assets).any(|(&v, a)| v > a.ceiling(total)) {
         let mut rounded_rows = rows.to_vec();
-        yen = inverse::shares(total, &solve(&raw, assets, &mut rounded_rows, total, 1));
+        let adjusted = inverse::shares(total, &solve(&raw, assets, &mut rounded_rows, total, 1));
+        for ((row, old), new) in rows.iter_mut().zip(&yen).zip(&adjusted) {
+            if old != new {
+                row.yen_adjustment = Some(*new as i64 - *old as i64);
+            }
+        }
+        yen = adjusted;
     }
     Ok((weights, yen))
 }

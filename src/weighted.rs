@@ -81,7 +81,31 @@ impl Input {
             .map(|((a, v), bp)| (a.name.clone(), v, bp, a.base_bp))
             .collect()
     }
+    pub fn minimum_error(&self) -> Option<String> {
+        if self.data.missing() {
+            return self
+                .plan
+                .assets
+                .iter()
+                .find(|a| a.cap_bp == 0 && a.minimum_yen > 0)
+                .map(|a| {
+                    format!(
+                        "{} の上限は0%です。最低保有額まで{}円不足しています",
+                        a.name, a.minimum_yen
+                    )
+                });
+        }
+        self.plan.constraint_error(self.total()?)
+    }
     pub fn unavailable(&self, day: Date) -> Option<String> {
+        if self.plan.has_minimum()
+            && let Some(reason) = self.minimum_error()
+        {
+            if !self.data.missing() && fresh(&self.data.date, &self.data.source, day).is_err() {
+                return Some(format!("{reason}。保有状況の確認日を更新してください"));
+            }
+            return Some(reason);
+        }
         if self.data.missing() {
             return Some("配分設定のみです。保有資産を登録してください".into());
         }
@@ -92,9 +116,7 @@ impl Input {
             return Some("保有状況の確認日を更新してください".into());
         }
         let total = self.total()?;
-        if let Some(reason) = self.plan.constraint_error(total) {
-            return Some(reason);
-        }
+
         if total == 0 {
             return Some("総資産が0円です".into());
         }

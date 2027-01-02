@@ -555,6 +555,10 @@ fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
 }
 
 impl Form {
+    #[cfg(test)]
+    pub fn asset_minimum_bounds(&self, n: usize, cx: &App) -> gpui::Bounds<gpui::Pixels> {
+        self.assets[n].inputs[3].read(cx).last_bounds.unwrap()
+    }
     pub fn values(&self, cx: &App) -> Vec<String> {
         let mut v = Vec::new();
         v.extend(self.account.read(cx));

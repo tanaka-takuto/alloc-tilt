@@ -169,7 +169,7 @@ record!(Input {
     data: Data
 });
 record!(Report {total:u64, requested_bp:u64, funded_bp:u64, rows:Vec<Row>});
-record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,drop_bp:u64,matched:Option<Step>,requested_bp:u64,#[serde(default,skip_serializing_if="Option::is_none")]target_pct_1e5:Option<u64>,#[serde(default,skip_serializing_if="Option::is_none")]cap_applied:Option<bool>,#[serde(default,skip_serializing_if="is_zero")]shortfall_yen:u64});
+record!(Row {asset:String,value:u64,current_bp:u64,base_bp:u64,target_bp:u64,target:u64,trade:i64,drop_bp:u64,matched:Option<Step>,requested_bp:u64,#[serde(default,skip_serializing_if="Option::is_none")]target_pct_1e5:Option<u64>,#[serde(default,skip_serializing_if="Option::is_none")]cap_applied:Option<bool>,#[serde(default,skip_serializing_if="is_zero")]shortfall_yen:u64,#[serde(default,skip_serializing_if="Option::is_none")]yen_adjustment:Option<i64>});
 pub const CASH: &str = "現金";
 pub const FULL: u64 = 10000;
 pub const MAX: u64 = 9_000_000_000_000_000;
@@ -417,6 +417,7 @@ impl Input {
                 target_pct_1e5: None,
                 cap_applied: None,
                 shortfall_yen: 0,
+                yen_adjustment: None,
                 trade: 0,
                 drop_bp,
                 matched,

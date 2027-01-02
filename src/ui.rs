@@ -36,6 +36,7 @@ struct Session {
     validating: bool,
     discard: bool,
     read_failed: bool,
+    showing_curves: bool,
 }
 fn stack() -> Div {
     div().flex().flex_col().gap_3().flex_shrink_0()
@@ -642,14 +643,22 @@ fn minimum_label(a: &Asset, value: Option<u64>) -> Div {
             d = d.child(
                 div()
                     .text_color(rgb(0x994114))
-                    .child(format!("不足 {}", money(a.minimum_yen - v))),
+                    .child(format!("現在の不足 {}", money(a.minimum_yen - v))),
             )
         }
     }
     d
 }
 fn allocation_summary(input: &Input) -> Div {
-    let mut view = card();
+    let mut view = card().child(
+        div()
+            .debug_selector(|| "未算出の理由".into())
+            .text_color(rgb(0x994114))
+            .child(format!(
+                "売買額は未算出　{}",
+                input.unavailable(today()).unwrap_or_default()
+            )),
+    );
     if let Some(total) = input.total() {
         view = view
             .child(muted(format!("総資産　確認日 {}", input.data.date)))
@@ -696,10 +705,7 @@ fn allocation_summary(input: &Input) -> Div {
                 .child(bar(a.base_bp, 0x118377))
         }
     }
-    view.child(div().text_color(rgb(0x994114)).child(format!(
-        "売買額は未算出　{}",
-        input.unavailable(today()).unwrap_or_default()
-    )))
+    view
 }
 fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div {
     let mut body = stack();
@@ -756,7 +762,10 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
             } else {
                 0xa24824
             }))
-            .child(trade_text(row));
+            .child(trade_text(row))
+            .when_some(row.yen_adjustment, |d, delta| {
+                d.child(muted(format!("上限の調整分 {delta:+} 円")))
+            });
         let ratio = format!("{}% → {}%", percent(row.current_bp), percent(row.target_bp));
         let row_view = if wide {
             line()
@@ -1215,6 +1224,7 @@ impl Render for Dashboard {
             dirty || self.state.pending.is_some() || self.state.folder_input.is_some(),
         );
         let editing = matches!(self.page, Page::Edit | Page::Holdings);
+        let mut constraint_error = None;
         let preview = if editing {
             let result = self.draft(cx);
             if self.state.validating && !self.state.read_failed {
@@ -1224,10 +1234,27 @@ impl Render for Dashboard {
                     .map(|e| format!("{e:#}"))
                     .unwrap_or_default();
             }
-            result.ok().and_then(|(i, r)| r.map(|r| (i, r)))
+            result.ok().and_then(|(i, r)| {
+                if r.is_none() {
+                    constraint_error = i.minimum_error();
+                }
+                r.map(|r| (i, r))
+            })
         } else {
             None
         };
+        let showing_curves = matches!(self.page, Page::Edit) && preview.is_some();
+        if showing_curves != self.state.showing_curves && matches!(self.page, Page::Edit) {
+            // Layout changes above the focused field when charts appear or disappear.
+            let view = cx.weak_entity();
+            window.defer(cx, move |w, cx| {
+                if let Some(view) = view.upgrade() {
+                    view.read(cx).form.reveal_focus(w, cx);
+                    w.refresh();
+                }
+            });
+        }
+        self.state.showing_curves = showing_curves;
         let active = match self.page {
             Page::Start => 0,
             Page::Edit => 1,
@@ -1581,7 +1608,7 @@ impl Render for Dashboard {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(nav.p_4().flex_shrink_0())
+                    .child(nav.p_4().flex_shrink_0()).when_some(constraint_error,|d,reason|d.child(div().p_2().bg(rgb(0xffe9dc)).text_color(rgb(0x8a341f)).child(reason)))
                     .when(editing && self.history.last().is_some_and(|e|e.snapshot.version<4),|d|d.child(div().bg(rgb(0xffe9dc)).p_2().child("旧方式から商品別の逆数配分に切り替えます。段階と原資は引き継ぎません。商品の最高値を入力してください。")))
                     .when(self.state.conflict,|d|d.child(div().p_2().bg(rgb(0xffe9dc)).text_color(rgb(0x8a341f)).child("履歴または保存先が変わりました。下書きは保存できません。「保有資産」で変更を破棄し、入力し直してください。")))
                     .when(!self.error.is_empty(), |d| {
@@ -1925,5 +1952,75 @@ fn calculate_and_save_never_overlap(cx: &mut gpui::TestAppContext) {
         let back = cx.debug_bounds("入力に戻る").unwrap().center();
         cx.simulate_click(back, gpui::Modifiers::default());
         cx.run_until_parked();
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn minimum_stays_visible_when_curves_toggle(cx: &mut gpui::TestAppContext) {
+    let mut i = sample();
+    for n in 3..=6 {
+        let mut a = i.plan.assets[1].clone();
+        a.name = format!("資産{n}");
+        let mut p = i.plan.products[0].clone();
+        p.asset = a.name.clone();
+        p.name = format!("商品{n}");
+        let mut value = i.data.positions[0].clone();
+        value.product = p.name.clone();
+        i.plan.assets.push(a);
+        i.plan.products.push(p);
+        i.data.positions.push(value)
+    }
+    for a in &mut i.plan.assets {
+        a.base_bp = FULL / 7
+    }
+    i.plan.assets[0].base_bp += FULL % 7;
+    i.plan.assets[4].cap_bp = 2000;
+    i.plan.assets[4].minimum_yen = 60000;
+    for (w, h) in [(640., 600.), (1100., 780.)] {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            crate::field::bind(cx);
+            Dashboard {
+                history: vec![],
+                form: Form::new(Some(&i), cx),
+                page: Page::Edit,
+                error: String::new(),
+                state: Session::default(),
+            }
+        });
+        cx.simulate_resize(gpui::size(px(w), px(h)));
+        cx.run_until_parked();
+        view.update(cx, |s, cx| {
+            let b = s.form.asset_minimum_bounds(3, cx);
+            let scroll = &s.form.scroll;
+            scroll.set_offset(gpui::point(
+                px(0.),
+                scroll.bounds().center().y - b.center().y,
+            ));
+            cx.notify()
+        });
+        cx.run_until_parked();
+        let p = view.read_with(cx, |s, cx| s.form.asset_minimum_bounds(3, cx).center());
+        cx.simulate_click(p, Default::default());
+        cx.simulate_keystrokes("cmd-a");
+        for amount in ["600001", "60000", "600001"] {
+            cx.simulate_input(amount);
+            cx.run_until_parked();
+            view.read_with(cx, |s, cx| {
+                let b = s.form.asset_minimum_bounds(3, cx);
+                assert_eq!(s.form.assets[3].text(3, cx), amount);
+                assert!(
+                    s.form.scroll.bounds().contains(&b.center()),
+                    "{w} {amount} {b:?}"
+                );
+                assert_eq!(s.draft(cx).unwrap().1.is_some(), amount == "60000");
+            });
+            cx.simulate_keystrokes("cmd-a");
+        }
+        let button = cx.debug_bounds("計算して確認").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("未算出の理由").unwrap().bottom() < px(h));
+        assert!(cx.debug_bounds("差額 現金").is_none());
     }
 }

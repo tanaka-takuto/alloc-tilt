@@ -18,7 +18,21 @@ fn include_shortfalls(result: &mut Value, i: &Input) {
     if i.data.missing() || !i.plan.assets.iter().any(|a| a.minimum_yen > 0) {
         return;
     }
-    result["minimums"]=json!(i.plan.assets.iter().zip(i.balances()).filter(|(a,_)|a.minimum_yen>0).map(|(a,(_,v,_,_))|json!({"asset":a.name,"minimum_yen":a.minimum_yen,"shortfall_yen":a.minimum_yen.saturating_sub(v)})).collect::<Vec<_>>());
+    let minimums = i
+        .plan
+        .assets
+        .iter()
+        .zip(i.balances())
+        .filter(|(a, _)| a.minimum_yen > 0)
+        .map(|(a, (_, value, _, _))| {
+            json!({
+                "asset": a.name,
+                "minimum_yen": a.minimum_yen,
+                "shortfall_yen": a.minimum_yen.saturating_sub(value)
+            })
+        })
+        .collect::<Vec<_>>();
+    result["minimums"] = Value::Array(minimums);
 }
 fn evaluation(i: &Input) -> Result<Value> {
     anyhow::ensure!(

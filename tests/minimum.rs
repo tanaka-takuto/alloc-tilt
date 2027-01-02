@@ -79,6 +79,8 @@ fn infeasible_constraints_never_trade() {
     i.plan.assets[0].cap_bp = 2500;
     assert!(i.evaluate(today()).unwrap().is_none());
     assert!(i.unavailable(today()).unwrap().contains("500000円不足"));
+    let stale = i.unavailable(today() + time::Duration::days(8)).unwrap();
+    assert!(stale.contains("500000円不足") && stale.contains("確認日"));
     assert!(Curve::new(&i, 1).is_none());
 }
 #[test]
@@ -91,10 +93,16 @@ fn whole_yen_capacity_and_largest_remainder() {
     i.plan.assets[0].minimum_yen = 1;
     i.plan.assets[1].cap_bp = 5000;
     assert_eq!(targets(&i), [2, 3, 2]);
+    assert_eq!(
+        i.calculate(today()).unwrap().rows[1].yen_adjustment,
+        Some(-1)
+    );
     i.plan.assets[0].cap_bp = 2000;
     i.plan.assets[2].cap_bp = 3000;
     assert!(i.evaluate(today()).unwrap().is_none());
-    assert!(i.unavailable(today()).unwrap().contains("1円分不足"));
+    let reason = i.unavailable(today()).unwrap();
+    assert!(reason.contains("1円分不足"));
+    assert!(!reason.contains("0%"));
 }
 #[test]
 fn max_total_and_one_yen_left() {
