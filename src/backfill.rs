@@ -173,7 +173,7 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
         &["源泉徴収"],
         &["fund"],
         &["配当"],
-        &["jpy", "usd"],
+        &["sp"],
         &["年"],
     ] {
         if group
@@ -184,6 +184,16 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
         {
             return true;
         }
+    }
+    // 円換算 is a display convention, not a second holding in yen.
+    let currencies = notes.matches("jpy").count()
+        + notes.matches("usd").count()
+        + notes
+            .match_indices('円')
+            .filter(|(pos, _)| !notes[*pos..].starts_with("円換算"))
+            .count();
+    if currencies > 1 {
+        return true;
     }
     if notes.contains("源泉徴収")
         && ((notes.contains("あり") || notes.contains('有'))
@@ -266,7 +276,10 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
 }
 
 fn institution_count(name: &str) -> bool {
-    if name.trim_end_matches('と').contains('と') {
+    // A kana name (ひとみ銀行) can contain と without listing owners.
+    if name.trim_end_matches('と').contains('と')
+        && (name.ends_with('の') || !name.chars().all(|c| ('ぁ'..='ゖ').contains(&c)))
+    {
         return true;
     }
     // A numeral can be part of the name (三葉銀行), or a count (三大銀行).
