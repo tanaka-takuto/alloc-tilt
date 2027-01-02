@@ -218,6 +218,11 @@ fn aggregate_labels_keep_their_meaning_with_qualifiers() {
         "Total U.S. Stock（特定口座）（USD）（JPY）",
         "Total U.S. Stock（特定口座・USD・円）",
         "Total U.S. Stock（特定口座・S&P500・S&P400）",
+        "Total U.S. Stock（S&P500・NASDAQ100）",
+        "Total U.S. Stock（米ドル・円）",
+        "Total U.S. Stock（円とUSD）",
+        "Total U.S. Stock（USD JPY）",
+        "Total U.S. Stock（あおばとひかり証券口座）",
         "Total U.S. Stock（特定口座）（S&P 500）（S&P400指数）",
         "Total U.S. Stock（特定口座・円・USD）",
         "Total U.S. Stock（特定口座・円・JPY）",
@@ -375,6 +380,36 @@ fn fund_annotations_cannot_list_multiple_assets() {
 }
 
 #[test]
+fn totals_match_named_components_on_the_same_day() {
+    for (first, second, note) in [
+        ("さくら", "あおば", "さくらとあおば銀行口座"),
+        ("さくら", "あおば", "さくらとあおばをあわせた銀行口座"),
+        ("あおば銀行口座", "みどり銀行口座", "あおばとみどり銀行口座"),
+        ("あおば証券口座", "ひかり証券口座", "あおばとひかり証券口座"),
+        ("Alpha", "Beta", "Alpha / Beta"),
+    ] {
+        let name = format!("Total U.S. Stock（{note}）");
+        for csv in [
+            format!("日付,{name},{first},{second},他\n2024/1/1,300,100,200,50"),
+            format!(
+                "日付,資産名,評価額\n2024/1/1,{first},100\n2024/1/1,{name},300\n2024/1/1,{second},200"
+            ),
+        ] {
+            let p = preview_csv(&csv, &[], &[]).unwrap();
+            assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
+        }
+    }
+    for csv in [
+        "日付,現金,株式,Total Return (S&P 500) (SPY)\n2024/1/1,100,200,300",
+        "日付,現金,株式,Total Stock Market ETF（ひとみ銀行口座）\n2024/1/1,100,200,300",
+    ] {
+        let p = preview_csv(csv, &[], &[]).unwrap();
+        assert!(p.errors.is_empty(), "{csv}");
+        assert_eq!(p.days[0].total(), Some(600));
+    }
+}
+
+#[test]
 fn market_cap_weighting_is_not_an_aggregate() {
     for name in [
         "全世界株式（時価総額加重）",
@@ -395,6 +430,9 @@ fn market_cap_weighting_is_not_an_aggregate() {
         "Total Return (S&P500)",
         "Total Return (S&P500連動)",
         "Total Return (S&P500指数)",
+        "Total Return (S&P 500) (SPY)",
+        "Total Stock Market ETF（口座SP1・S&P500）",
+        "Total Stock Market ETF（円山銀行口座・USD）",
         "Total Return（配当金含む）（NISA）",
         "Total Return（配当を含む）",
         "Total Return (Bond Fund)",

@@ -173,7 +173,6 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
         &["源泉徴収"],
         &["fund"],
         &["配当"],
-        &["sp"],
         &["年"],
     ] {
         if group
@@ -185,14 +184,23 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
             return true;
         }
     }
-    // 円換算 is a display convention, not a second holding in yen.
-    let currencies = notes.matches("jpy").count()
-        + notes.matches("usd").count()
-        + notes
-            .match_indices('円')
-            .filter(|(pos, _)| !notes[*pos..].starts_with("円換算"))
-            .count();
-    if currencies > 1 {
+    // Preserve boundaries: SPY and 口座SP1 are not index names, nor
+    // is 円山銀行 a currency. 円換算 describes display units.
+    let currencies = ["jpy", "usd", "eur", "ドル", "ユーロ"]
+        .iter()
+        .map(|unit| notes.matches(unit).count())
+        .sum::<usize>()
+        + parts
+            .iter()
+            .flat_map(|p| p.split(['・', '/', '、', ',', '|', ';']))
+            .filter(|p| !p.contains("銀行") && !p.contains("証券"))
+            .map(|p| p.matches('円').count() - p.matches("円換算").count())
+            .sum::<usize>();
+    let indices = ["s&p", "nasdaq", "topix", "日経", "msci"]
+        .iter()
+        .map(|term| parts.iter().map(|p| p.matches(term).count()).sum::<usize>())
+        .sum::<usize>();
+    if currencies > 1 || indices > 1 {
         return true;
     }
     if notes.contains("源泉徴収")
@@ -277,8 +285,14 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
 
 fn institution_count(name: &str) -> bool {
     // A kana name (ひとみ銀行) can contain と without listing owners.
-    if name.trim_end_matches('と').contains('と')
-        && (name.ends_with('の') || !name.chars().all(|c| ('ぁ'..='ゖ').contains(&c)))
+    if name
+        .trim_end_matches('と')
+        .split_once('と')
+        .is_some_and(|(a, b)| {
+            name.ends_with('の')
+                || !name.chars().all(|c| ('ぁ'..='ゖ').contains(&c))
+                || (a.chars().count() >= 2 && b.chars().count() >= 2)
+        })
     {
         return true;
     }
@@ -290,6 +304,47 @@ fn institution_count(name: &str) -> bool {
         let rest = &name[at + numeral.len()..];
         rest.is_empty() || rest.starts_with(['大', '行', '社', 'つ', '個', 'か', '箇', '口'])
     })
+}
+
+// An ambiguous Total label can name a real fund or list other columns.
+// Resolve those references once per CSV. A coincidental 50% holding alone
+// is not evidence of a subtotal. Do not apply this rule to saved history.
+fn named_components(assets: &[String]) -> Vec<(&str, Vec<&str>)> {
+    let keys: Vec<_> = assets
+        .iter()
+        .map(|s| name_key(s).to_ascii_lowercase())
+        .collect();
+    let mut groups = vec![];
+    for (i, key) in keys.iter().enumerate() {
+        let Some((_, tail)) = key.split_once("total") else {
+            continue;
+        };
+        let Some((_, note)) = tail.split_once(['(', '[', '【', '「', '《']) else {
+            continue;
+        };
+        let mut members = vec![];
+        for (j, other) in keys.iter().enumerate() {
+            let stem = other
+                .trim_end_matches("口座")
+                .trim_end_matches("銀行")
+                .trim_end_matches("証券");
+            if i == j || stem.is_empty() {
+                continue;
+            }
+            if note.match_indices(stem).any(|(at, _)| {
+                !stem.is_ascii()
+                    || (!note[..at].ends_with(|c: char| c.is_ascii_alphanumeric())
+                        && !note[at + stem.len()..]
+                            .starts_with(|c: char| c.is_ascii_alphanumeric()))
+            }) {
+                members.push(assets[j].as_str());
+            }
+        }
+        if members.len() >= 2 {
+            groups.push((assets[i].as_str(), members));
+        }
+    }
+    groups
 }
 
 fn single_identifier(id: &str) -> bool {
@@ -736,6 +791,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         assets.len() <= 256 && assets.len() * days.len() <= 100_000,
         "資産は256件、日数×資産数は10万件以内に分けてください"
     );
+    let groups = named_components(&assets);
     for (date, mut values) in days {
         if invalid_dates.contains(&date) {
             continue;
@@ -759,6 +815,30 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         if let Err(e) = day.validate() {
             result.errors.push(format!("{}　{e}", day.date));
             continue;
+        }
+        if !groups.is_empty() {
+            let amounts: HashMap<_, _> = day
+                .values
+                .iter()
+                .filter_map(|v| Some((v.asset.as_str(), v.yen?)))
+                .collect();
+            if let Some((asset, _)) = groups.iter().find(|(asset, members)| {
+                let Some(&value) = amounts.get(asset) else {
+                    return false;
+                };
+                value > 0
+                    && members
+                        .iter()
+                        .map(|m| amounts.get(m).copied())
+                        .sum::<Option<u64>>()
+                        == Some(value)
+            }) {
+                result.errors.push(format!(
+                    "{}　{asset} は内訳の合計と一致します。合計欄を除いてください",
+                    day.date
+                ));
+                continue;
+            }
         }
         result.days.push(day);
     }
