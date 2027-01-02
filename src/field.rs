@@ -134,6 +134,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.is_selecting &= event.pressed_button == Some(MouseButton::Left);
         if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
         }
@@ -646,7 +647,7 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .key_context("TextInput")
@@ -674,7 +675,8 @@ impl Render for TextInput {
             .border_1()
             .border_color(rgb(0xbacbcc))
             .rounded_md()
-            .focus(|el| el.border_color(rgb(0x078675)))
+            .hover(|el| el.border_color(rgb(0x76a09e)))
+            .focus(|el| el.border_color(rgb(0x078675)).shadow_sm())
             .line_height(px(24.))
             .text_size(px(15.))
             .child(
@@ -682,7 +684,11 @@ impl Render for TextInput {
                     .h(px(24. + 4. * 2.))
                     .w_full()
                     .p(px(4.))
-                    .bg(white())
+                    .bg(if self.focus_handle.is_focused(window) {
+                        rgb(0xebfaf6).into()
+                    } else {
+                        white()
+                    })
                     .child(TextElement { input: cx.entity() }),
             )
     }
