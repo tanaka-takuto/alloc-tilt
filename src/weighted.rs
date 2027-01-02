@@ -100,7 +100,7 @@ impl Input {
         self.plan.constraint_error(self.total()?)
     }
     pub fn unavailable(&self, day: Date) -> Option<String> {
-        if (self.plan.has_minimum() || self.plan.schedule.is_some())
+        if self.plan.needs_bounds()
             && let Some(reason) = self.minimum_error()
         {
             if !self.data.missing() && fresh(&self.data.date, &self.data.source, day).is_err() {
@@ -226,15 +226,65 @@ pub struct Change {
     pub composition_pt_1e5: i64,
 }
 
-pub(super) fn raw_weights(
+fn rational_root(v: &Fraction) -> Option<Fraction> {
+    let n = v.numer().sqrt();
+    if &n * &n != *v.numer() {
+        return None;
+    }
+    let d = v.denom().sqrt();
+    (&d * &d == *v.denom()).then(|| Fraction::new(n, d))
+}
+
+// Use one approximation per family of proportional roots. Their ratios
+// remain exact, including when the common irrational factor cancels out.
+fn shared_root(
+    v: &Fraction,
+    roots: &mut Vec<(Fraction, Fraction)>,
+    scale: &BigUint,
+    family: &mut Option<usize>,
+) -> Fraction {
+    if let Some(root) = rational_root(v) {
+        return root;
+    }
+    for (i, (known, root)) in roots.iter().enumerate() {
+        if let Some(factor) = rational_root(&(v / known)) {
+            *family = Some(i);
+            return root * factor;
+        }
+    }
+    let root = scaled_root(v, scale);
+    *family = Some(roots.len());
+    roots.push((v.clone(), root.clone()));
+    root
+}
+fn scaled_root(v: &Fraction, scale: &BigUint) -> Fraction {
+    Fraction::new(
+        (v.numer() * scale * scale / v.denom()).sqrt(),
+        scale.clone(),
+    )
+}
+
+pub(super) struct RawWeights {
+    pub values: Vec<BigUint>,
+    pub families: Vec<Option<usize>>,
+    pub count: usize,
+}
+pub(super) fn raw_weights(input: &Input, rows: &mut [Row], shocks: &[Shock]) -> Result<RawWeights> {
+    raw_weights_at(input, rows, shocks, &BigUint::from(10u64).pow(80))
+}
+
+pub(super) fn raw_weights_at(
     input: &Input,
     rows: &mut [Row],
     shocks: &[Shock],
-) -> Result<Vec<BigUint>> {
+    scale: &BigUint,
+) -> Result<RawWeights> {
     let mut weights = Vec::new();
-    let scale = BigUint::from(10u64).pow(80);
+    let mut roots = Vec::new();
+    let tolerance = input.plan.has_tolerance();
+    let mut families = vec![None; rows.len()];
     let bases = input.plan.base_weights(rows.iter().map(|r| r.value).sum());
-    for ((asset, row), base) in input.plan.assets.iter().zip(rows).zip(bases) {
+    for (index, ((asset, row), base)) in input.plan.assets.iter().zip(rows).zip(bases).enumerate() {
         if row.value == 0 && base.is_zero() && asset.name != CASH {
             weights.push(Fraction::zero());
             continue;
@@ -261,10 +311,12 @@ pub(super) fn raw_weights(
             Sensitivity::One => multiplier,
             Sensitivity::Two => &multiplier * &multiplier,
             Sensitivity::Half | Sensitivity::OneHalf => {
-                let root = Fraction::new(
-                    (multiplier.numer() * &scale * &scale / multiplier.denom()).sqrt(),
-                    scale.clone(),
-                );
+                let root = if tolerance {
+                    shared_root(&multiplier, &mut roots, scale, &mut families[index])
+                } else {
+                    // Keep the original rounding for historical snapshots.
+                    scaled_root(&multiplier, scale)
+                };
                 if asset.sensitivity == Sensitivity::Half {
                     root
                 } else {
@@ -274,9 +326,18 @@ pub(super) fn raw_weights(
         };
         weights.push(weight * base);
     }
-    let common: BigUint = weights.iter().map(Fraction::denom).product();
-    Ok(weights
+    let common: BigUint = weights
         .iter()
-        .map(|w| w.numer() * (&common / w.denom()))
-        .collect())
+        .map(Fraction::denom)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .product();
+    Ok(RawWeights {
+        families,
+        count: roots.len(),
+        values: weights
+            .iter()
+            .map(|w| w.numer() * (&common / w.denom()))
+            .collect(),
+    })
 }
