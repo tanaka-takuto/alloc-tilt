@@ -127,23 +127,21 @@ fn aggregate(asset: &str) -> bool {
         || name.match_indices("total").any(|(i, term)| {
             let offset = i + term.len();
             let descriptor = qualifier(offset);
-            let notes = &name[offset + descriptor.len()..];
+            let descriptor_end = offset + descriptor.len();
+            let notes = &name[descriptor_end..];
             ends.contains(&offset)
                 || !fund_descriptor(descriptor)
                 // A note can follow a fund, but cannot hide another
                 // component of a sum, as in "Stock (JPY) + Bonds".
-                || outside_end > offset + descriptor.len()
+                || outside_end > descriptor_end
                 || sum_expression(lower.split_once("total").map_or(&lower[..], |(_, tail)| tail))
-                || ["accounts", "全口座"]
-                    .iter()
-                    .any(|word| notes.contains(word))
-                || (["stock", "bond", "equities", "reit"]
-                    .iter()
-                    .any(|word| notes.contains(word))
-                    && !(descriptor == "return" && matches!(notes, "bondfund" | "stockfund" | "reitfund" | "equitiesfund")))
-                || notes.match_indices("含む").any(|(pos, _)| {
-                    !notes[..pos].trim_end_matches('を').trim_end_matches('金').ends_with("配当")
-                })
+                || ends.iter().copied().filter(|&end| end > descriptor_end)
+                    .scan(descriptor_end, |start, end| {
+                        let note = &name[*start..end];
+                        *start = end;
+                        Some(note)
+                    })
+                    .any(|note| aggregate_note(descriptor, note))
                 || [
                     "valuation",
                     "value",
@@ -154,8 +152,50 @@ fn aggregate(asset: &str) -> bool {
                     "cash",
                 ]
                 .iter()
-                .any(|word| name[offset..].contains(word))
+                .any(|word| notes.contains(word))
         })
+}
+
+// Judge each note on its own. A dividend convention on a return index
+// never exempts another component of the same sum.
+fn aggregate_note(descriptor: &str, note: &str) -> bool {
+    if descriptor == "return"
+        && matches!(
+            note,
+            "配当含む"
+                | "配当を含む"
+                | "配当金含む"
+                | "配当金を含む"
+                | "bondfund"
+                | "stockfund"
+                | "reitfund"
+                | "equitiesfund"
+        )
+    {
+        return false;
+    }
+    [
+        "accounts",
+        "全口座",
+        "現金",
+        "預金",
+        "株式",
+        "債券",
+        "投信",
+        "含む",
+        "含め",
+        "込み",
+        "stock",
+        "bond",
+        "equities",
+        "reit",
+    ]
+    .iter()
+    .any(|word| note.contains(word))
+        || note.bytes().any(|b| b.is_ascii_digit())
+            && ["口座", "社", "件", "銘柄"]
+                .iter()
+                .any(|unit| note.contains(unit))
 }
 
 fn sum_expression(text: &str) -> bool {
@@ -163,7 +203,7 @@ fn sum_expression(text: &str) -> bool {
     // names an index; ETFs&Preferred lists two components.
     text.contains('+')
         || text
-            .split(|c: char| !c.is_alphanumeric() && c != '&')
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '&')
             .any(|word| {
                 if word.contains('&') {
                     return word.trim_end_matches(|c: char| c.is_ascii_digit()) != "s&p";
