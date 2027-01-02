@@ -4,14 +4,17 @@ use gpui::Entity;
 
 pub(super) fn open(cx: &mut Context<Dashboard>) -> Div {
     line().child(button("追加資金だけで試算", cx, |s, cx| {
-        s.state.deposit = Some(field(String::new(), cx));
+        s.navigate(3, cx);
+        if !s.state.read_failed && !s.history.is_empty() {
+            s.state.deposit = Some(field(String::new(), cx));
+        }
         Ok(())
     }))
 }
 
 pub(super) fn view(input: &Input, amount: &Entity<TextInput>, cx: &mut Context<Dashboard>) -> Div {
-    let close = button("通常の表示に戻る", cx, |s, _| {
-        s.state.deposit = None;
+    let close = button("通常の表示に戻る", cx, |s, cx| {
+        s.navigate(3, cx);
         Ok(())
     });
     let field = div()
@@ -93,30 +96,32 @@ pub(super) fn view(input: &Input, amount: &Entity<TextInput>, cx: &mut Context<D
 #[gpui::test]
 fn contribution_preserves_history_and_draft(cx: &mut gpui::TestAppContext) {
     use gpui::Modifiers;
-    let input = sample();
-    let entry = Entry {
-        snapshot: Snapshot {
-            version: input.plan.version(),
-            revision: 1,
-            previous: String::new(),
-            as_of: today().to_string(),
-            saved_at: 0,
-            report: Some(input.calculate(today()).unwrap()),
-            input: input.clone(),
-        },
-        checksum: "test".into(),
+    let Some(home) = std::env::var_os("ALLOC_TILT_CONTRIBUTION_TEST_HOME") else {
+        let home = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ui::contribution::contribution_preserves_history_and_draft",
+                "--nocapture",
+            ])
+            .env("ALLOC_TILT_CONTRIBUTION_TEST_HOME", home.path())
+            .env("HOME", home.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
     };
+    assert_eq!(Some(home), std::env::var_os("HOME"));
+    let input = sample();
+    let entry = Store::open().unwrap().save(None, input.clone()).unwrap();
     let (view, cx) = cx.add_window_view(|_, cx| {
         crate::field::bind(cx);
         let mut draft = input.clone();
         draft.data.cash += 1234;
-        Dashboard {
-            history: vec![entry.clone()],
-            form: Form::new(Some(&draft), cx),
-            page: Page::Holdings,
-            error: String::new(),
-            state: Session::default(),
-        }
+        let mut s = Dashboard::new(cx);
+        s.form = Form::new(Some(&draft), cx);
+        s.page = Page::Holdings;
+        s
     });
     cx.simulate_resize(gpui::size(px(640.), px(600.)));
     cx.run_until_parked();
@@ -138,7 +143,29 @@ fn contribution_preserves_history_and_draft(cx: &mut gpui::TestAppContext) {
     click(cx, "通常の表示に戻る");
     assert!(cx.debug_bounds("追加資金だけで試算").is_some());
     view.read_with(cx, |s, cx| {
-        assert_eq!(s.history, vec![entry]);
+        assert_eq!(s.history, vec![entry.clone()]);
         assert_eq!(s.form.values(cx), before);
     });
+    let mut updated = input;
+    updated.data.positions[0].quote = None;
+    let latest = Store::open().unwrap().save(Some(&entry), updated).unwrap();
+    click(cx, "追加資金だけで試算");
+    click(cx, "追加投資額");
+    cx.simulate_input("50000");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("追加資金の内訳").is_none());
+    view.read_with(cx, |s, cx| {
+        assert_eq!(s.history.last(), Some(&latest));
+        assert_eq!(s.form.values(cx), before);
+        assert!(s.state.conflict);
+    });
+    click(cx, "通常の表示に戻る");
+    let path = Store::open().unwrap().path().join("000000000002.json");
+    let backup = path.with_extension("bak");
+    std::fs::rename(&path, &backup).unwrap();
+    click(cx, "追加資金だけで試算");
+    assert!(cx.debug_bounds("追加投資額").is_none());
+    std::fs::rename(&backup, &path).unwrap();
+    click(cx, "再試行");
+    assert!(cx.debug_bounds("追加資金だけで試算").is_some());
 }
