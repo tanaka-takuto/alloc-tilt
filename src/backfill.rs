@@ -108,7 +108,7 @@ fn aggregate(asset: &str) -> bool {
     is_sum_label(&name)
         || lower
             .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word == "計")
+            .any(|word| word.starts_with('計') && sum_marker(word))
         || name.match_indices("総額").any(|(i, term)| {
             !name[..i].ends_with("時価") || !market_cap_descriptor(qualifier(i + term.len()))
         })
@@ -206,17 +206,54 @@ fn is_sum_label(name: &str) -> bool {
     {
         return true;
     }
-    name.starts_with('計')
-        && !name.starts_with("計量")
-        && (!name.starts_with("計画") || name.starts_with("計画面"))
-        || ["円計", "jpy計", "usd計", "yen計"]
+    sum_marker(name)
+}
+
+fn sum_marker(name: &str) -> bool {
+    name.match_indices('計').any(|(i, marker)| {
+        let before = &name[..i];
+        let after = &name[i + marker.len()..];
+        if after.starts_with('量') || (after.starts_with('画') && !after.starts_with("画面")) {
+            return false;
+        }
+        before.is_empty()
+            || after.starts_with(|c: char| c.is_ascii_digit())
+            || [
+                "円", "jpy", "usd", "yen", "千円", "万円", "税引", "税込", "税抜",
+            ]
             .iter()
-            .any(|unit| name.contains(unit))
+            .any(|unit| after.starts_with(unit) || before.ends_with(unit))
+            || [
+                "株",
+                "株式",
+                "現金",
+                "債券",
+                "投信",
+                "預金",
+                "商品",
+                "銘柄",
+                "資産",
+                "口座",
+                "保有",
+                "投資",
+                "評価額",
+                "残高",
+                "金額",
+            ]
+            .iter()
+            .any(|asset| before.ends_with(asset))
+    })
 }
 
 // Match the complete fund descriptor after Total. In particular, Stocks,
 // Stock Valuation and Stock Market + Cash are not the name Stock Market.
 fn fund_descriptor(mut text: &str) -> bool {
+    if let Some((fund, class)) = text.rsplit_once("class")
+        && (1..=3).contains(&class.len())
+        && class.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        text = fund;
+    }
     for suffix in ["admiralshares", "investorshares", "fund", "etf", "index"] {
         text = text.strip_suffix(suffix).unwrap_or(text);
     }
