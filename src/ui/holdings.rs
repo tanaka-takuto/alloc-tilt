@@ -473,7 +473,7 @@ impl Dashboard {
                 {
                     let mut details = vec![];
                     if q.nav != prev.nav {
-                        details.push(format!("{baseline}の基準価額 {}", money(prev.nav)))
+                        details.push(format!("基準価額 {}", money(prev.nav)))
                     }
                     if q.date != prev.date {
                         details.push(format!("価格日 {} → {}", prev.date, q.date))
@@ -481,7 +481,7 @@ impl Dashboard {
                     if q.source != prev.source {
                         details.push(format!("取得元 {} → {}", prev.source, q.source))
                     }
-                    head = head.child(muted(details.join("　")));
+                    head = head.child(muted(format!("{baseline}の{}", details.join("　"))));
                 }
                 if q.peak != prev.peak
                     && !(baseline == "前回" && saved_q.is_some_and(|p| p.peak == prev.peak))
@@ -495,8 +495,10 @@ impl Dashboard {
                     if let (Some(a), Some(b)) = (&prev.peak, &q.peak)
                         && a.source != b.source
                     {
-                        head = head
-                            .child(muted(format!("最高値の取得元 {} → {}", a.source, b.source)));
+                        head = head.child(muted(format!(
+                            "{baseline}の最高値の取得元 {} → {}",
+                            a.source, b.source
+                        )));
                     }
                     let prior_peak = label(&prev.peak);
                     let new_peak = label(&q.peak);
