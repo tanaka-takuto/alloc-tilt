@@ -651,7 +651,17 @@ fn schedule_history_replays_with_and_without_balances() {
         current.snapshot.report.as_ref().unwrap().rows[0].base_bp,
         3000
     );
-    assert_eq!(store.load().unwrap(), [old, saved, current]);
+    let mut plan = current.snapshot.input.clone();
+    plan.plan.assets[0].tolerance_bp = Some(200);
+    let next = store.save(Some(&current), plan).unwrap();
+    assert_eq!(next.snapshot.version, 7);
+    assert!(next.snapshot.report.as_ref().unwrap().rebalance.is_some());
+    assert!(
+        !serde_json::to_string(&current)
+            .unwrap()
+            .contains("tolerance")
+    );
+    assert_eq!(store.load().unwrap(), [old, saved, current, next]);
 }
 
 #[test]

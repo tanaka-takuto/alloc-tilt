@@ -3,7 +3,7 @@ use num_bigint::BigUint;
 use num_traits::Zero;
 
 impl Asset {
-    fn ceiling(&self, total: u64) -> u64 {
+    pub(super) fn ceiling(&self, total: u64) -> u64 {
         (total as u128 * self.cap_bp as u128 / FULL as u128) as u64
     }
 }
@@ -12,7 +12,7 @@ impl Plan {
         self.assets.iter().any(|a| a.minimum_yen > 0)
     }
     pub(crate) fn constraint_error(&self, total: u64) -> Option<String> {
-        if !self.has_minimum() && self.schedule.is_none() {
+        if !self.needs_bounds() {
             return None;
         }
         let minimum: u64 = self.assets.iter().map(|a| a.minimum_yen).sum();
