@@ -1,5 +1,6 @@
 mod chart;
 mod cli;
+mod cli_install;
 use std::io::Write;
 mod field;
 mod form;
