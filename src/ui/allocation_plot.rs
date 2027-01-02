@@ -47,6 +47,19 @@ fn samples(plan: &Plan, max: u64) -> Vec<(u64, Vec<u64>)> {
     yen.into_iter().map(|v| (v, plan.base_bps(v))).collect()
 }
 
+// Arrow keys advance one percent of the domain, stopping at each setting.
+fn advance(at: u64, max: u64, anchors: &[u64], right: bool) -> u64 {
+    let step = max.div_ceil(100);
+    if right {
+        let next = anchors.partition_point(|&v| v <= at);
+        (at + step).min(anchors.get(next).copied().unwrap_or(max))
+    } else {
+        let before = anchors.partition_point(|&v| v < at);
+        at.saturating_sub(step)
+            .max(anchors[..before].last().copied().unwrap_or(0))
+    }
+}
+
 fn axis(v: u64) -> String {
     for (unit, label) in [(100_000_000, "億円"), (10_000, "万円")] {
         if v >= unit {
@@ -139,6 +152,7 @@ impl Dashboard {
         let total = self.form.draft_total(cx);
         let anchors = plan.anchors();
         let marks = anchors.clone();
+        let stops = anchors.clone();
         let max = domain(&plan, total);
         let selected = plan
             .assets
@@ -318,10 +332,11 @@ impl Dashboard {
             .child(
                 div()
                     .flex()
-                    .gap_2()
                     .items_center()
                     .child(
                         stack()
+                            .w(px(40.))
+                            .flex_shrink_0()
                             .justify_between()
                             .h(px(if compact { 120. } else { 156. }))
                             .text_xs()
@@ -333,12 +348,26 @@ impl Dashboard {
                     .child(area),
             )
             .child(
-                line()
-                    .pl_8()
-                    .justify_between()
-                    .child(muted("0 円"))
-                    .child(muted(axis(max / 2)))
-                    .child(muted(axis(max))),
+                div()
+                    .flex()
+                    .ml(px(40.))
+                    .child(div().flex_1().min_w_0().child(muted("0 円")))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_center()
+                            .child(muted(axis(max / 2)).debug_selector(|| "中央目盛り".into())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_end()
+                            .child(muted(axis(max))),
+                    ),
             )
             .child(
                 line()
@@ -370,10 +399,10 @@ impl Dashboard {
                     return;
                 }
                 let p = &mut s.state.plot;
-                let step = max.div_ceil(100);
+
                 match e.keystroke.key.as_str() {
-                    "left" => p.cursor = Some(at.saturating_sub(step)),
-                    "right" => p.cursor = Some((at + step).min(max)),
+                    "left" => p.cursor = Some(advance(at, max, &stops, false)),
+                    "right" => p.cursor = Some(advance(at, max, &stops, true)),
                     "enter" if !e.is_held => {
                         p.selected = names.get(selected.map_or(0, |n| n + 1)).cloned()
                     }
@@ -443,6 +472,14 @@ mod tests {
             [2000, 5000, 3000]
         );
     }
+    #[test]
+    fn arrows_visit_settings_between_steps() {
+        let knots = [300000, 900000, 1800000, 3000000];
+        assert_eq!(advance(299999, 3600000, &knots, true), 300000);
+        assert_eq!(advance(3020000, 3600000, &knots, false), 3000000);
+        assert_eq!(advance(300000, 3600000, &knots, false), 264000);
+        assert_eq!(advance(3000000, 3600000, &knots, true), 3036000);
+    }
     #[gpui::test]
     fn graph_focus_hover_and_selection(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -468,6 +505,11 @@ mod tests {
                 cx.run_until_parked();
             }
             let b = cx.debug_bounds("基本配分グラフ").unwrap();
+            let tick = cx.debug_bounds("中央目盛り").unwrap();
+            assert!(
+                f32::from(tick.center().x - b.center().x).abs() <= 1.,
+                "{tick:?} {b:?}"
+            );
             view.read_with(cx, |s, _| {
                 assert!(s.form.scroll.bounds().contains(&b.center()));
                 assert_eq!(s.state.plot.selected.as_deref(), Some(CASH));
