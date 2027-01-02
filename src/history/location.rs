@@ -9,6 +9,8 @@ struct Location {
     path: PathBuf,
     count: usize,
     head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    valuations: Option<(usize, String)>,
     created: i128,
 }
 
@@ -203,16 +205,88 @@ impl Store {
         Ok(())
     }
     pub fn load(&self) -> Result<Vec<Entry>> {
+        Ok(self.records()?.0)
+    }
+    pub fn records(&self) -> Result<(Vec<Entry>, Vec<Batch>)> {
+        let (entries, batches, _) = self.checked_records()?;
+        Ok((entries, batches))
+    }
+    fn checked_records(&self) -> Result<(Vec<Entry>, Vec<Batch>, ReadSet)> {
         self.verify_location()?;
-        let entries = self.active.load()?;
+        let (entries, batches, read) = self.active.records()?;
         if let Some(loc) = &self.location {
             ensure!(
                 entries.len() >= loc.count
                     && loc.count.checked_sub(1).map(|n| &entries[n].checksum) == loc.head.as_ref(),
                 "移行時の履歴が欠落または変更されています"
             );
+            if let Some((count, head)) = &loc.valuations {
+                ensure!(
+                    batches
+                        .get(count.saturating_sub(1))
+                        .map(Batch::digest)
+                        .transpose()?
+                        .as_ref()
+                        == Some(head),
+                    "移行時の評価額が欠落または変更されています"
+                );
+            }
         }
-        Ok(entries)
+        Ok((entries, batches, read))
+    }
+    fn preview(&self, csv: &str, entries: &[Entry], batches: &[Batch]) -> Result<Backfill> {
+        let mut plan = preview_csv(csv, entries, batches)?;
+        if plan.errors.is_empty() {
+            let binding = (
+                self.path(),
+                self.generation,
+                entries.last().map(|e| &e.checksum),
+                batches.last().map(Batch::digest).transpose()?,
+                csv,
+                &plan.days,
+            );
+            plan.confirmation = Some(fingerprint(&binding)?);
+        }
+        Ok(plan)
+    }
+    pub fn preview_backfill(&self, csv: &str) -> Result<Backfill> {
+        let (entries, batches) = self.records()?;
+        self.preview(csv, &entries, &batches)
+    }
+    pub fn backfill(&self, csv: &str, confirmation: &str) -> Result<usize> {
+        let (entries, batches, read) = self.checked_records()?;
+        let plan = self.preview(csv, &entries, &batches)?;
+        ensure!(
+            plan.confirmation.as_deref() == Some(confirmation),
+            "入力・履歴・保存先を再確認してください"
+        );
+        let count = plan.days.len();
+        let batch = Batch {
+            version: 1,
+            previous: batches
+                .last()
+                .map(Batch::digest)
+                .transpose()?
+                .unwrap_or_default(),
+            saved_at: OffsetDateTime::now_utc().unix_timestamp(),
+            days: plan.days,
+        };
+        let name = format!("values-{:012}-{}.json", batches.len() + 1, batch.digest()?);
+        if self.location.is_some() {
+            private_output(&self.active.1)?;
+        }
+        self.verify_location()?;
+        self.active
+            .append(&read, &name, &serde_json::to_vec_pretty(&batch)?)?;
+        ensure!(
+            self.records()
+                .context("追記後の確認に失敗しました。再実行前に履歴を確認してください")?
+                .1
+                .last()
+                == Some(&batch),
+            "追記内容が一致しません。再実行前に履歴を確認してください"
+        );
+        Ok(count)
     }
     pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
         self.load()?;
@@ -224,7 +298,7 @@ impl Store {
     pub fn relocate(self, parent: &Path, expected: &[Entry]) -> Result<PathBuf> {
         let parent = Directory::existing(parent.to_owned())?;
         ensure!(!parent.0.starts_with(&self.base.0) && parent.0.ancestors().all(|p|matches!(p.join(MARKER).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)),"既存の保存先の外を選んでください");
-        let entries = self.load()?;
+        let (entries, batches) = self.records()?;
         ensure!(
             entries == expected,
             "履歴が変わったため、保存先の切り替えを中止しました"
@@ -242,6 +316,11 @@ impl Store {
             path: dest.0.clone(),
             count: entries.len(),
             head: entries.last().map(|e| e.checksum.clone()),
+            valuations: batches
+                .last()
+                .map(Batch::digest)
+                .transpose()?
+                .map(|h| (batches.len(), h)),
             created: OffsetDateTime::now_utc().unix_timestamp_nanos(),
         })?;
         dest.publish(MARKER, &bytes)?;
@@ -251,11 +330,18 @@ impl Store {
                 &serde_json::to_vec_pretty(e)?,
             )?;
         }
+        for (i, batch) in batches.iter().enumerate() {
+            dest.publish(
+                &format!("values-{:012}-{}.json", i + 1, batch.digest()?),
+                &serde_json::to_vec_pretty(batch)?,
+            )?;
+        }
         parent.1.sync_all()?;
         ensure!(
             dest.load()? == entries
+                && dest.records()?.1 == batches
                 && dest.read_setting(MARKER)? == bytes
-                && self.load()? == entries,
+                && self.records()? == (entries.clone(), batches.clone()),
             "移行内容が一致しません"
         );
         // Sync the guard first. A missing location must never select the old
@@ -267,7 +353,9 @@ impl Store {
             .publish(&format!("{PORTFOLIO}-location-{generation:012}"), &bytes)
             .context("切替が完了していません。設定を復元してください")?;
         ensure!(
-            dest.load()? == entries && dest.read_setting(MARKER)? == bytes,
+            dest.load()? == entries
+                && dest.records()?.1 == batches
+                && dest.read_setting(MARKER)? == bytes,
             "切替後の照合に失敗しました。再読み込みしてください"
         );
         Ok(dest.0)

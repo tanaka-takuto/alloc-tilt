@@ -64,8 +64,22 @@ pub fn run(args: &[String]) -> Result<Value> {
         }
         ["--help"] => {
             return Ok(
-                json!({"commands":["calculate < input","simulate < scenario","show","template","validate < update","import < update","history","replay N"]}),
+                json!({"commands":["calculate < input","simulate < scenario","show","template","validate < update","import < update","history","replay N","backfill < csv","backfill CONFIRMATION < csv"]}),
             );
+        }
+        ["backfill"] | ["backfill", _] => {
+            use std::io::Read;
+            let mut csv = String::new();
+            std::io::stdin()
+                .take(4 * 1024 * 1024 + 1)
+                .read_to_string(&mut csv)
+                .context("UTF-8 の CSV を指定してください")?;
+            let store = Store::open()?;
+            return if let Some(token) = args.get(1) {
+                Ok(json!({"added":store.backfill(&csv,token)?}))
+            } else {
+                Ok(json!(store.preview_backfill(&csv)?))
+            };
         }
         ["show" | "template" | "history" | "validate" | "import"] | ["replay", _] => {}
         _ => bail!("コマンドを確認してください。--help で一覧を表示します"),
@@ -76,9 +90,23 @@ pub fn run(args: &[String]) -> Result<Value> {
         _ => None,
     };
     let store = Store::open()?;
-    let history = store.load()?;
+    let (history, batches) = store.records()?;
     if args == ["history"] {
-        return Ok(json!(history.iter().map(|e|json!({"revision":e.snapshot.revision,"as_of":e.snapshot.as_of,"total":e.snapshot.input.total()})).collect::<Vec<_>>()));
+        let mut rows=history.iter().map(|e|{
+            let s=&e.snapshot;
+            json!({"revision":s.revision,"as_of":s.as_of,"evaluation_date":evaluation_day(s),"saved_at":s.saved_at,"total":s.input.total()})
+        }).collect::<Vec<_>>();
+        for batch in batches {
+            for day in batch.days {
+                rows.push(json!({"revision":null,"as_of":day.date,"evaluation_date":day.date,"saved_at":batch.saved_at,"total":day.total(),"values":day.values}));
+            }
+        }
+        rows.sort_by(|a, b| {
+            a["evaluation_date"]
+                .as_str()
+                .cmp(&b["evaluation_date"].as_str())
+        });
+        return Ok(json!(rows));
     }
     let last = history.last().context("先に画面で設定を保存してください")?;
     let s = &last.snapshot;

@@ -158,10 +158,50 @@ impl Directory {
         Ok(paths)
     }
     fn read_history(&self) -> Result<(Vec<Entry>, ReadSet)> {
+        let (entries, _, read) = self.records()?;
+        Ok((entries, read))
+    }
+    fn records(&self) -> Result<(Vec<Entry>, Vec<Batch>, ReadSet)> {
+        let mut batches = Vec::new();
+        let mut previous = String::new();
+        let mut dates = HashSet::new();
         let mut read = ReadSet(vec![]);
         let paths = self.names()?;
         let mut history: Vec<Entry> = vec![];
         for (n, p) in paths.iter().enumerate() {
+            if p.starts_with("values-") {
+                let file = File::from(openat(&self.1, p.as_str(), READ, Mode::empty())?);
+                let meta = file.metadata()?;
+                ensure!(
+                    meta.is_file() && meta.nlink() == 1,
+                    "評価額の履歴ファイルが不正です"
+                );
+                let batch: Batch = serde_json::from_reader(std::io::BufReader::new(file))
+                    .context("評価額の履歴を読み込めません")?;
+                let digest = batch.digest()?;
+                ensure!(
+                    p == &format!("values-{:012}-{digest}.json", batches.len() + 1)
+                        && batch.version == 1
+                        && batch.previous == previous
+                        && !batch.days.is_empty(),
+                    "評価額の履歴が欠落または変更されています"
+                );
+                let saved = (OffsetDateTime::from_unix_timestamp(batch.saved_at)?
+                    .checked_add(time::Duration::hours(9))
+                    .context("記録日時が不正です")?)
+                .date();
+                for day in &batch.days {
+                    day.validate()?;
+                    ensure!(
+                        parse(&day.date)? < saved && dates.insert(day.date.clone()),
+                        "評価日が不正または重複しています"
+                    );
+                }
+                previous = digest;
+                batches.push(batch);
+                read.0.push((p.clone(), meta));
+                continue;
+            }
             let revision = n + 1;
             ensure!(
                 p == &format!("{revision:012}.json"),
@@ -192,7 +232,7 @@ impl Directory {
             history.push(entry);
         }
         read.verify(self)?;
-        Ok((history, read))
+        Ok((history, batches, read))
     }
     pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
         let (history, read) = self.read_history()?;
@@ -218,6 +258,21 @@ impl Directory {
             checksum: digest(&snapshot)?,
             snapshot,
         };
+        self.append(
+            &read,
+            &format!("{:012}.json", entry.snapshot.revision),
+            &serde_json::to_vec_pretty(&entry)?,
+        )?;
+        let records = self
+            .load()
+            .context("追記後の確認に失敗しました。再実行前に履歴を確認してください")?;
+        ensure!(
+            records.get(entry.snapshot.revision - 1) == Some(&entry),
+            "追記内容が一致しません。再実行前に履歴を確認してください"
+        );
+        Ok(entry)
+    }
+    fn append(&self, read: &ReadSet, target: &str, bytes: &[u8]) -> Result<()> {
         self.check_location()?;
         let name = format!(
             ".tmp-{}-{}",
@@ -230,19 +285,19 @@ impl Directory {
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )?);
-        let bytes = serde_json::to_vec_pretty(&entry)?;
+
         let result = (|| -> Result<()> {
             reject_acl(&self.1)?;
             private_output(&tmp)?;
-            tmp.write_all(&bytes)?;
+            tmp.write_all(bytes)?;
             tmp.sync_all()?;
             read.verify(self)?;
-            self.verify_temp(&tmp, &name, &bytes)?;
+            self.verify_temp(&tmp, &name, bytes)?;
             renameat_with(
                 &self.1,
                 name.as_str(),
                 &self.1,
-                format!("{:012}.json", entry.snapshot.revision),
+                target,
                 RenameFlags::NOREPLACE,
             )
             .context("履歴を追加できません。再読み込みしてください")?;
@@ -252,15 +307,10 @@ impl Directory {
             let _ = unlinkat(&self.1, name.as_str(), AtFlags::empty());
         }
         result?;
-        self.1.sync_all()?;
-        let records = self
-            .load()
-            .context("追記後の確認に失敗しました。再実行前に履歴を確認してください")?;
-        ensure!(
-            records.get(entry.snapshot.revision - 1) == Some(&entry),
-            "追記内容が一致しません。再実行前に履歴を確認してください"
-        );
-        Ok(entry)
+        self.1
+            .sync_all()
+            .context("追記後の同期に失敗しました。再実行前に履歴を確認してください")?;
+        Ok(())
     }
     fn same_file(&self, tmp: &File, name: &str) -> Result<bool> {
         let current = File::from(openat(&self.1, name, READ, Mode::empty())?).metadata()?;

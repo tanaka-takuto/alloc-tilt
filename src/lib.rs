@@ -588,5 +588,7 @@ impl Input {
 }
 #[cfg(test)]
 include!("../tests/support/fixtures.rs");
+mod backfill;
+pub use backfill::*;
 mod history;
 pub use history::*;
