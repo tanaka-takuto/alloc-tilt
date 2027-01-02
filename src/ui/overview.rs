@@ -319,3 +319,142 @@ fn shortcuts_keep_focus_visible_and_respect_selection(cx: &mut gpui::TestAppCont
         }
     }
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn typing_first_name_keeps_the_field_on_screen(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        let form = Form::new(None, cx);
+        let original = form.values(cx);
+        Dashboard {
+            form,
+            history: vec![],
+            page: Page::Start,
+            error: String::new(),
+            state: Session {
+                original,
+                ..Default::default()
+            },
+        }
+    });
+    cx.simulate_resize(gpui::size(px(700.), px(600.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-2");
+    cx.run_until_parked();
+    cx.simulate_input("20");
+    cx.run_until_parked();
+    for _ in 0..7 {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+    }
+    for letter in ["A", "B"] {
+        cx.simulate_input(letter);
+        cx.run_until_parked();
+        let b = cx.debug_bounds("資産名").unwrap();
+        view.read_with(cx, |s, _| {
+            assert!(
+                s.form
+                    .scroll
+                    .bounds()
+                    .contains(&gpui::point(b.center().x, b.bottom() - px(17.)))
+            )
+        });
+    }
+    view.read_with(cx, |s, cx| assert_eq!(s.form.assets[0].text(0, cx), "AB"));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn trend_keeps_missing_valuations_and_excludes_settings(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        let input = sample();
+        let form = Form::new(Some(&input), cx);
+        let original = form.values(cx);
+        let mut settings = input.clone();
+        settings.data = Data::absent();
+        settings.plan.products.clear();
+        let history = [settings, input]
+            .into_iter()
+            .enumerate()
+            .map(|(n, input)| Entry {
+                snapshot: Snapshot {
+                    version: 4,
+                    revision: n + 1,
+                    previous: String::new(),
+                    saved_at: n as i64,
+                    as_of: today().to_string(),
+                    report: input.calculate(today()).ok(),
+                    input,
+                },
+                checksum: n.to_string(),
+            })
+            .collect();
+        let days = [Some(1000), None]
+            .into_iter()
+            .enumerate()
+            .map(|(n, yen)| Day {
+                date: (today() - time::Duration::days(2 - n as i64)).to_string(),
+                values: vec![
+                    Valuation {
+                        asset: CASH.into(),
+                        product: None,
+                        yen: Some(1),
+                    },
+                    Valuation {
+                        asset: "森の債券".into(),
+                        product: None,
+                        yen,
+                    },
+                ],
+            })
+            .collect();
+        let batches = vec![Batch {
+            version: 1,
+            previous: String::new(),
+            saved_at: 0,
+            days,
+        }];
+        Dashboard {
+            form,
+            history,
+            page: Page::Start,
+            error: String::new(),
+            state: Session {
+                original,
+                batches,
+                ..Default::default()
+            },
+        }
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(780.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("推移点 3").is_none());
+    for label in ["推移点 1", "内訳 1", "推移点 2"] {
+        let p = cx.debug_bounds(label).unwrap().center();
+        cx.simulate_mouse_move(p, None, Default::default());
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| match label {
+            "推移点 1" => assert_eq!(s.state.hover_point, Some(1)),
+            "内訳 1" => assert_eq!(s.state.hover_asset, Some(1)),
+            _ => {
+                assert_eq!(s.state.hover_asset, None);
+                assert_eq!(s.state.hover_point, Some(2));
+            }
+        });
+    }
+    cx.simulate_resize(gpui::size(px(640.), px(600.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-/");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("pagedown");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.state.show_names);
+        assert!(s.state.dashboard_scroll.offset().y < px(0.));
+    });
+    cx.simulate_keystrokes("cmd-.");
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert!(s.state.reduce_motion));
+}

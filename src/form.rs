@@ -282,6 +282,25 @@ impl Form {
             .focus_handle(cx);
         w.focus(&focus, cx);
     }
+    pub fn has_visible_focus(&self, holdings: bool, w: &gpui::Window, cx: &App) -> bool {
+        let focused = |f: &Entity<TextInput>| f.read(cx).focus_handle(cx).is_focused(w);
+        if holdings {
+            self.account.inputs[..3].iter().any(focused)
+                || self.products.iter().any(|p| {
+                    p.inputs[..if p.expanded { 7 } else { 2 }]
+                        .iter()
+                        .any(focused)
+                })
+        } else {
+            self.account.inputs[3..].iter().any(focused)
+                || self.assets.iter().any(|a| a.inputs.iter().any(focused))
+                || self.first.iter().any(|p| p.inputs.iter().any(focused))
+                || self.points.iter().any(|p| {
+                    p.amount.inputs.iter().any(focused)
+                        || p.ratios.iter().any(|r| r.inputs.iter().any(focused))
+                })
+        }
+    }
     pub fn reveal_focus(&self, w: &gpui::Window, cx: &App) {
         let fields = self
             .account

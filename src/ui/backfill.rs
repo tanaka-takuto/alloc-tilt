@@ -131,8 +131,9 @@ impl Dashboard {
         rows.reverse();
         rows
     }
-    pub(super) fn trend(&self) -> Div {
-        let rows = self.timeline();
+    pub(super) fn trend(&self, cx: &mut Context<Self>) -> Div {
+        let mut rows = self.timeline();
+        rows.retain(|r| r.day.is_some() || r.total.is_some());
         graphs::trend(
             rows.iter()
                 .take(12)
@@ -148,6 +149,8 @@ impl Dashboard {
                 })
                 .collect(),
             self.state.viewport.is_some_and(|v| v.width < px(900.)),
+            &self.state,
+            cx,
         )
     }
     fn prepare(&mut self, csv: String) -> Result<()> {
