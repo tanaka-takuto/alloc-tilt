@@ -168,6 +168,7 @@ item
                 plan: s.input.current().plan,
                 data: update.data,
             };
+            input.check_backfill_date(&batches)?;
             input.check_history(&history)?;
             if args == ["validate"] {
                 evaluation(&input)

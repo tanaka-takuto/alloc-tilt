@@ -23,6 +23,7 @@ pub struct Store {
     location: Option<Location>,
 }
 const MARKER: &str = ".alloc-tilt";
+const INITIALIZED: &str = ".portfolio-initialized";
 const PORTFOLIO: &str = "portfolio";
 impl Directory {
     fn existing(path: PathBuf) -> Result<Self> {
@@ -144,17 +145,29 @@ impl Store {
             );
             (dir, Some(loc))
         } else {
+            let initialized = match base.0.join(INITIALIZED).symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                _ => {
+                    ensure!(
+                        base.read_setting(INITIALIZED)? == b"initialized",
+                        "保存先の初期化記録が壊れています"
+                    );
+                    true
+                }
+            };
             if create
+                && !initialized
                 && let Err(e) = mkdirat(&base.1, name, Mode::RWXU)
                 && e != rustix::io::Errno::EXIST
             {
                 return Err(e.into());
             }
-            (
-                Directory::existing(base.0.join(name))
-                    .context("履歴フォルダが開けません。シンボリックリンクは使用できません")?,
-                None,
-            )
+            let active=Directory::existing(base.0.join(name))
+                    .context("履歴フォルダが開けません。保存先を復元してください。シンボリックリンクは使用できません")?;
+            if create && !initialized {
+                base.publish(INITIALIZED, b"initialized")?;
+            }
+            (active, None)
         };
         let store = Self {
             base,
@@ -240,6 +253,8 @@ impl Store {
             let binding = (
                 self.path(),
                 self.generation,
+                self.active.1.metadata()?.dev(),
+                self.active.1.metadata()?.ino(),
                 entries.last().map(|e| &e.checksum),
                 batches.last().map(Batch::digest).transpose()?,
                 csv,
@@ -296,11 +311,19 @@ impl Store {
         self.active.save(expected, input)
     }
     pub fn relocate(self, parent: &Path, expected: &[Entry]) -> Result<PathBuf> {
+        self.relocate_checked(parent, expected, &[])
+    }
+    pub fn relocate_checked(
+        self,
+        parent: &Path,
+        expected: &[Entry],
+        expected_batches: &[Batch],
+    ) -> Result<PathBuf> {
         let parent = Directory::existing(parent.to_owned())?;
         ensure!(!parent.0.starts_with(&self.base.0) && parent.0.ancestors().all(|p|matches!(p.join(MARKER).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)),"既存の保存先の外を選んでください");
         let (entries, batches) = self.records()?;
         ensure!(
-            entries == expected,
+            entries == expected && batches == expected_batches,
             "履歴が変わったため、保存先の切り替えを中止しました"
         );
         let child = Self::folder();
@@ -478,6 +501,7 @@ fn refresh_never_creates_a_missing_portfolio() {
     let backup = base.join("backup");
     std::fs::rename(&path, &backup).unwrap();
     assert!(refresh().is_err());
+    assert!(Store::at(dir()).is_err());
     assert!(!path.exists());
     std::fs::rename(&backup, &path).unwrap();
     assert_eq!(refresh().unwrap().load().unwrap(), [entry]);
@@ -498,10 +522,29 @@ fn mixed_history_and_relocation() {
     assert!(store.backfill(csv, &stale).is_err());
     store.backfill(csv, &token()).unwrap();
     assert_eq!(store.load().unwrap(), std::slice::from_ref(&e));
+    let mut conflict = sample();
+    conflict.data.date = "2000-01-01".into();
+    assert!(
+        conflict
+            .check_backfill_date(&store.records().unwrap().1)
+            .is_err()
+    );
+    assert!(
+        store
+            .save(Some(&e), conflict)
+            .unwrap_err()
+            .to_string()
+            .contains("過去分")
+    );
     let e2 = store.save(Some(&e), sample()).unwrap();
     let records = store.records().unwrap();
     assert_eq!(records.0, [e, e2]);
-    let path = store.relocate(&parent, &records.0).unwrap();
+    drop(store);
+    assert!(open().relocate_checked(&parent, &records.0, &[]).is_err());
+    assert!(!parent.join(Store::folder()).exists());
+    let path = open()
+        .relocate_checked(&parent, &records.0, &records.1)
+        .unwrap();
     assert_eq!(open().records().unwrap(), records);
     let file = std::fs::read_dir(path)
         .unwrap()

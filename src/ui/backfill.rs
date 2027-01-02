@@ -6,12 +6,14 @@ use std::io::Read;
 
 type InputField = Entity<TextInput>;
 pub(super) struct Manual {
+    pub(super) scroll: gpui::ScrollHandle,
     date: InputField,
     rows: Vec<[InputField; 3]>,
 }
 impl Manual {
     fn new(cx: &mut App) -> Self {
         let mut m = Self {
+            scroll: Default::default(),
             date: field(String::new(), cx),
             rows: vec![],
         };
@@ -21,6 +23,14 @@ impl Manual {
     fn add(&mut self, cx: &mut App) {
         self.rows
             .push(std::array::from_fn(|_| field(String::new(), cx)));
+    }
+    pub(super) fn reveal(&self, w: &Window, cx: &App) {
+        crate::form::reveal_input(
+            std::iter::once(&self.date).chain(self.rows.iter().flatten()),
+            &self.scroll,
+            w,
+            cx,
+        );
     }
     fn csv(&self, cx: &App) -> Result<String> {
         let mut csv = String::from("日付,資産名,評価額,商品名");
@@ -148,7 +158,23 @@ impl Dashboard {
         view
     }
     fn prepare(&mut self, csv: String) -> Result<()> {
-        let plan = self.current_store()?.preview_backfill(&csv)?;
+        let store = self.current_store()?;
+        let (entries, batches) = store.records()?;
+        anyhow::ensure!(
+            entries == self.history && batches == self.state.batches,
+            "履歴が変わりました。「履歴」を開き直して再確認してください"
+        );
+        let mut plan = store.preview_backfill(&csv)?;
+        if self.state.manual.is_some() {
+            plan.columns.clear();
+            for e in &mut plan.errors {
+                if let Some((row, reason)) = e.split_once("行目　")
+                    && let Ok(n) = row.parse::<usize>()
+                {
+                    *e = format!("{}行目　{reason}", n - 1);
+                }
+            }
+        }
         self.state.review = Some(Review { csv, plan, page: 0 });
         Ok(())
     }
@@ -220,7 +246,7 @@ impl Dashboard {
                 .child(m.date.clone())
                 .child(muted("資産名 ／ 評価額（円） ／ 商品名（任意）"));
             for (n, row) in m.rows.iter().enumerate() {
-                let mut d = line().gap_1();
+                let mut d = line().gap_1().child(muted((n + 1).to_string()));
                 for f in row {
                     d = d.child(div().flex_1().min_w(px(80.)).child(f.clone()));
                 }
@@ -270,7 +296,8 @@ impl Dashboard {
                         s.state.notice.clear();
                         Ok(())
                     }))
-                    .child(button("⇩ CSV", cx, |_, cx| {
+                    .child(button("⇩ CSV", cx, |s, cx| {
+                        s.state.notice.clear();
                         let selection = cx.prompt_for_paths(gpui::PathPromptOptions {
                             files: true,
                             directories: false,
@@ -302,7 +329,9 @@ impl Dashboard {
                         Ok(())
                     })),
             )
-            .child(muted("CSV　日付,株式,現金  または  日付,資産名,評価額"))
+            .child(muted(
+                "CSV　日付,株式,現金  または  日付,資産名,評価額。合計列は除いてください。",
+            ))
             .child(self.state.notice.clone());
         let rows = self.timeline();
         let max = rows
@@ -420,10 +449,21 @@ fn isolated_gui(cx: &mut gpui::TestAppContext) {
             let f = if i == 0 { &m.date } else { &m.rows[0][i - 1] };
             f.read(cx).last_bounds.unwrap().center()
         });
-        cx.simulate_click(p, Default::default());
+        if i == 0 {
+            cx.simulate_click(p, Default::default());
+        } else {
+            cx.simulate_keystrokes("tab");
+        }
         cx.simulate_input(v);
         cx.run_until_parked();
     }
+    view.update(cx, |s, cx| {
+        s.navigate(0, cx);
+        s.reload(cx).unwrap();
+        s.navigate(4, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
     click(cx, "確認 →");
     assert!(Store::open().unwrap().records().unwrap().1.is_empty());
     click(cx, "✓ 全件を追加");

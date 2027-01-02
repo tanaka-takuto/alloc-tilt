@@ -235,7 +235,8 @@ impl Directory {
         Ok((history, batches, read))
     }
     pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
-        let (history, read) = self.read_history()?;
+        let (history, batches, read) = self.records()?;
+        input.check_backfill_date(&batches)?;
         ensure!(
             history.last().map(|e| &e.checksum) == expected.map(|e| &e.checksum),
             "履歴が変更されました。再読み込みしてください"
@@ -340,6 +341,18 @@ impl Directory {
 }
 
 impl Input {
+    pub fn check_backfill_date(&self, batches: &[Batch]) -> Result<()> {
+        ensure!(
+            self.data.missing()
+                || !batches
+                    .iter()
+                    .flat_map(|b| &b.days)
+                    .any(|d| d.date == self.data.date),
+            "{} の評価額は過去分として保存済みです。保有確認日を確認してください",
+            self.data.date
+        );
+        Ok(())
+    }
     pub fn check_update(&self, last: Option<&Entry>) -> Result<()> {
         self.check_history(last.map_or(&[], std::slice::from_ref))
     }

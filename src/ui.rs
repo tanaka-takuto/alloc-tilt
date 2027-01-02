@@ -261,12 +261,18 @@ impl Dashboard {
     }
     fn reload(&mut self, cx: &mut App) -> Result<()> {
         self.state.read_failed = true;
-        let store = Store::open()?;
+        let store = if self.state.path.as_os_str().is_empty() {
+            Store::open()?
+        } else {
+            Store::open_existing()?
+        };
         let (history, batches) = store.records()?;
         self.history = history;
         self.form = Form::new(self.history.last().map(|e| &e.snapshot.input), cx);
         self.state = Session {
             batches,
+            manual: self.state.manual.take(),
+            review: self.state.review.take(),
             path: store.path().to_owned(),
             original: self.form.values(cx),
             ..Default::default()
@@ -275,7 +281,7 @@ impl Dashboard {
         Ok(())
     }
     fn current_store(&self) -> Result<Store> {
-        let store = Store::open()?;
+        let store = Store::open_existing()?;
         anyhow::ensure!(
             store.path() == self.state.path,
             "保存先が変更されました。再読み込みしてください"
@@ -288,6 +294,7 @@ impl Dashboard {
             anyhow::bail!("配分だけ保存するか、保有資産で現金残高を入力してください")
         }
         let input = self.form.read(cx)?;
+        input.check_backfill_date(&self.state.batches)?;
         input.check_history(&self.history)?;
         for (row, pos) in self.form.products.iter().zip(&input.data.positions) {
             if !row.price_owner.is_empty() && row.price_owner != pos.product && pos.quote.is_some()
@@ -1224,6 +1231,12 @@ impl Dashboard {
     fn refresh_records(&mut self, cx: &mut App) -> Result<()> {
         let store = Store::open_existing()?;
         let (history, batches) = store.records()?;
+        if store.path() == self.state.path {
+            anyhow::ensure!(
+                history.starts_with(&self.history) && batches.starts_with(&self.state.batches),
+                "履歴の欠落または差し替えを検出しました。保存先を復元してください"
+            );
+        }
         self.state.batches = batches;
         self.apply_records(store.path().to_owned(), history, cx);
         Ok(())
@@ -1382,9 +1395,9 @@ impl Dashboard {
                             let Some(path) = s.state.pending.take() else {
                                 return Ok(());
                             };
-                            let result = s
-                                .current_store()
-                                .and_then(|store| store.relocate(&path, &s.history));
+                            let result = s.current_store().and_then(|store| {
+                                store.relocate_checked(&path, &s.history, &s.state.batches)
+                            });
                             if let Ok(next) = &result {
                                 s.state.path = next.clone();
                             }
@@ -1475,7 +1488,11 @@ impl Render for Dashboard {
         let narrow = window.viewport_size().width < px(1030.);
         let dirty = self.state.conflict || self.form.values(cx) != self.state.original;
         crate::update::protect_draft(
-            dirty || self.state.pending.is_some() || self.state.folder_input.is_some(),
+            dirty
+                || self.state.manual.is_some()
+                || self.state.review.is_some()
+                || self.state.pending.is_some()
+                || self.state.folder_input.is_some(),
         );
         let mut constraint_error = None;
         let editing = matches!(self.page, Page::Edit | Page::Holdings);
@@ -1544,7 +1561,7 @@ impl Render for Dashboard {
         };
         let mut nav = line()
             .child(title(LABELS[active]).when(editing, |t| t.min_w(px(140.)).flex_shrink_0()));
-        if dirty {
+        if dirty || self.state.manual.is_some() || self.state.review.is_some() {
             nav = nav.child(div().text_color(rgb(0x994114)).child("下書きあり"));
         }
         if let Page::Crash(c) = &self.page
@@ -1902,6 +1919,12 @@ impl Render for Dashboard {
                                     .min_h_0()
                                     .flex_1()
                                     .overflow_scroll()
+                                    .when(key==11,|d|{
+                                        let m=self.state.manual.as_ref().unwrap();
+                                        d.track_scroll(&m.scroll)
+                                        .on_action(cx.listener(|s,_:&crate::field::Tab,w,cx|{w.focus_next(cx);if let Some(m)=&s.state.manual{m.reveal(w,cx)}cx.notify()}))
+                                        .on_action(cx.listener(|s,_:&crate::field::Prev,w,cx|{w.focus_prev(cx);if let Some(m)=&s.state.manual{m.reveal(w,cx)}cx.notify()}))
+                                    })
                                     .when(active == 8, |d| {
                                         let Page::Crash(c) = &self.page else { unreachable!() };
                                         d.track_scroll(&c.scroll)
