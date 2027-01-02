@@ -44,6 +44,7 @@ struct Session {
     read_failed: bool,
     showing_curves: bool,
     constraint_warning: Option<String>,
+    displayed_error: String,
 }
 fn stack() -> Div {
     div().flex().flex_col().gap_3().flex_shrink_0()
@@ -95,6 +96,9 @@ fn asset_label(index: usize, name: &str) -> String {
     } else {
         format!("資産 {index}　{name}")
     }
+}
+fn asset_name_view(index: usize, name: &str) -> Div {
+    div().min_w_0().max_w_full().child(asset_label(index, name))
 }
 fn base_label(bp: u64, positive: bool) -> String {
     if bp == 0 && positive {
@@ -896,7 +900,7 @@ fn allocation_summary(input: &Input) -> Div {
                 .child(
                     line()
                         .justify_between()
-                        .child(name)
+                        .child(asset_name_view(n, &name))
                         .child(money(value))
                         .child(if total == 0 {
                             format!("現在 —　基本 {}%", percent(base))
@@ -919,7 +923,7 @@ fn allocation_summary(input: &Input) -> Div {
         } else {
             "基本配分"
         }));
-        for a in &input.plan.assets {
+        for (n, a) in input.plan.assets.iter().enumerate() {
             let cap = if a.cap_bp == FULL {
                 "上限なし".into()
             } else {
@@ -934,7 +938,7 @@ fn allocation_summary(input: &Input) -> Div {
                 .child(
                     line()
                         .justify_between()
-                        .child(a.name.clone())
+                        .child(asset_name_view(n, &a.name))
                         .child(format!("{}%　{cap}{sensitivity}", percent(a.base_bp))),
                 )
                 .when(a.minimum_yen > 0, |d| d.child(minimum_label(a, None)))
@@ -990,10 +994,11 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                 .child(cell("調整額".into(), 180.)),
         )
     }
-    for (row, a) in r
+    for (n, (row, a)) in r
         .rows
         .iter()
         .zip(&i.plan.assets)
+        .enumerate()
         .cycle()
         .skip(1)
         .take(r.rows.len())
@@ -1015,7 +1020,7 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
         let ratio = format!("{}% → {}%", percent(row.current_bp), percent(row.target_bp));
         let row_view = if wide {
             line()
-                .child(div().flex_1().min_w_0().child(row.asset.clone()))
+                .child(asset_name_view(n, &row.asset).flex_1())
                 .child(cell(money(row.value), 112.))
                 .child(cell(money(row.target), 112.))
                 .child(cell(ratio, 150.))
@@ -1026,7 +1031,7 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                 .child(
                     line()
                         .justify_between()
-                        .child(row.asset.clone())
+                        .child(asset_name_view(n, &row.asset))
                         .child(action),
                 )
                 .child(
@@ -1297,14 +1302,14 @@ impl Dashboard {
                 .child(div().text_color(rgb(0x4068ae)).child("━ 現在"))
                 .child(div().text_color(rgb(0x096e63)).child("━ 動的目標")),
         );
-        for (row, a) in r.rows.iter().zip(&s.input.plan.assets) {
+        for (n, (row, a)) in r.rows.iter().zip(&s.input.plan.assets).enumerate() {
             allocation = allocation.child(
                 stack()
                     .gap_1()
                     .child(
                         line()
                             .justify_between()
-                            .child(row.asset.clone())
+                            .child(asset_name_view(n, &row.asset))
                             .child(format!(
                                 "{}% → {}%",
                                 percent(row.current_bp),
@@ -1522,6 +1527,7 @@ impl Render for Dashboard {
         if editing
             && (added
                 || resized
+                || self.error != self.state.displayed_error
                 || showing_curves != self.state.showing_curves
                 || constraint_error != self.state.constraint_warning)
         {
@@ -1534,6 +1540,7 @@ impl Render for Dashboard {
                 }
             });
         }
+        self.state.displayed_error.clone_from(&self.error);
         self.state.showing_curves = showing_curves;
         self.state.constraint_warning = constraint_error.clone();
         let active = match self.page {
@@ -2010,10 +2017,23 @@ fn added_amount_receives_input_and_stays_visible(cx: &mut gpui::TestAppContext) 
                     .contains(&s.form.last_amount_bounds(cx).center())
             )
         });
+        view.update(cx, |s, cx| {
+            let scroll = &s.form.scroll;
+            let dy = scroll.bounds().bottom() - px(14.) - s.form.last_amount_bounds(cx).bottom();
+            scroll.set_offset(scroll.offset() + gpui::point(px(0.), dy));
+            cx.notify();
+        });
+        cx.run_until_parked();
         let save = cx.debug_bounds("配分だけ保存").unwrap().center();
         cx.simulate_click(save, Default::default());
         cx.run_until_parked();
-        view.read_with(cx, |s, _| {
+        view.read_with(cx, |s, cx| {
+            assert!(
+                s.form
+                    .scroll
+                    .bounds()
+                    .contains(&s.form.last_amount_bounds(cx).center())
+            );
             assert!(s.error.contains("設定 2"), "{}", s.error)
         });
         cx.simulate_input("0000000");
