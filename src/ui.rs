@@ -1537,6 +1537,14 @@ impl Dashboard {
             }
         };
     }
+    fn reveal_tab_target(&self, w: &Window, cx: &App) {
+        if matches!(self.page, Page::Start | Page::Rebalance) {
+            // Both pages keep their tab stops above the scrollable report.
+            self.state.dashboard_scroll.set_offset(Default::default());
+        } else if !self.state.plot.reveal(&self.form.scroll, w) {
+            self.form.reveal_focus(w, cx);
+        }
+    }
     fn select_page(&mut self, n: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.navigate(n, cx);
         if n == 1 || (n == 2 && self.has_assets(cx)) {
@@ -2296,12 +2304,12 @@ impl Render for Dashboard {
             .when(focus_navigation || editing, |d| d
                 .on_action(cx.listener(|s,_:&crate::field::Tab,w,cx|{
                     w.focus_next(cx);
-                    if matches!(s.page,Page::Start) { s.state.dashboard_scroll.set_offset(Default::default()); } else if !s.state.plot.reveal(&s.form.scroll,w) {s.form.reveal_focus(w,cx);}
+                    s.reveal_tab_target(w,cx);
                     cx.notify();
                 }))
                 .on_action(cx.listener(|s,_:&crate::field::Prev,w,cx|{
                     w.focus_prev(cx);
-                    if matches!(s.page,Page::Start) { s.state.dashboard_scroll.set_offset(Default::default()); } else if !s.state.plot.reveal(&s.form.scroll,w) {s.form.reveal_focus(w,cx);}
+                    s.reveal_tab_target(w,cx);
                     cx.notify();
                 })))
             .capture_any_mouse_down(cx.listener(|s,e: &gpui::MouseDownEvent,_,_| { if e.button == gpui::MouseButton::Left {s.state.mouse_down=true;} }))
@@ -2309,6 +2317,9 @@ impl Render for Dashboard {
             .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|s,_,_,_|s.state.mouse_down=false))
             .when(shortcuts, |d| d.capture_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
                 if !s.state.mouse_down && e.keystroke.modifiers == gpui::Modifiers::default() && matches!(e.keystroke.key.as_str(),"pageup"|"pagedown") {
+                    if scroll_page && let Some(root)=&s.state.navigation_focus {
+                        w.focus(root,cx);
+                    }
                     let scroll=if scroll_page {&s.state.dashboard_scroll} else if s.state.plot.focus.as_ref().is_some_and(|f|f.is_focused(w)){&s.form.scroll} else {&s.state.legend_scroll};
                     let dy=scroll.bounds().size.height*if e.keystroke.key=="pageup"{0.85}else{-0.85};
                     scroll.set_offset(scroll.offset()+gpui::point(px(0.),dy));cx.stop_propagation();cx.notify();return;

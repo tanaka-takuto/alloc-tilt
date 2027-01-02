@@ -563,3 +563,81 @@ fn quote_clear_route(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     v.read_with(cx, |s, _| assert!(matches!(s.page, Page::Edit)));
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn tab_returns_to_visible_report_input(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        let mut input = sample();
+        for n in 0..6 {
+            let mut a = input.plan.assets[2].clone();
+            a.name = format!("追加資産{n}");
+            a.base_bp = 0;
+            let mut p = input.plan.products[1].clone();
+            p.asset = a.name.clone();
+            p.name = format!("商品{n}");
+            let mut pos = input.data.positions[1].clone();
+            pos.value = 1;
+            pos.product = p.name.clone();
+            input.data.positions.push(pos);
+            input.plan.products.push(p);
+            input.plan.assets.push(a);
+        }
+        let form = Form::new(Some(&input), cx);
+        let original = form.values(cx);
+        let snapshot = Snapshot {
+            version: input.plan.version(),
+            revision: 1,
+            previous: String::new(),
+            as_of: today().to_string(),
+            saved_at: 0,
+            report: Some(input.calculate(today()).unwrap()),
+            input,
+        };
+        Dashboard {
+            history: vec![Entry {
+                snapshot,
+                checksum: String::new(),
+            }],
+            form,
+            page: Page::Rebalance,
+            error: String::new(),
+            state: Session {
+                original,
+                ..Default::default()
+            },
+        }
+    });
+    cx.simulate_resize(gpui::size(px(640.), px(600.)));
+    cx.run_until_parked();
+    for label in ["追加資金だけで試算", "追加投資額"] {
+        let p = cx.debug_bounds(label).unwrap().center();
+        cx.simulate_click(p, Default::default());
+        cx.run_until_parked();
+    }
+    cx.simulate_input("20000");
+    cx.run_until_parked();
+    for key in ["tab", "pagedown", "shift-tab", "end"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let b = cx.debug_bounds("追加投資額").unwrap();
+        view.read_with(cx, |s, _| {
+            let bounds = s.state.dashboard_scroll.bounds();
+            if key == "pagedown" {
+                assert!(b.bottom() < bounds.top());
+            } else {
+                assert!(b.top() >= bounds.top() && b.bottom() <= bounds.bottom());
+            }
+        });
+    }
+    cx.simulate_input("9");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        assert_eq!(
+            s.state.deposit.as_ref().unwrap().read(cx).content.as_ref(),
+            "200009"
+        );
+        assert_eq!(s.form.values(cx), s.state.original);
+    });
+}
