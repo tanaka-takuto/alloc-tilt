@@ -1055,6 +1055,7 @@ impl Dashboard {
                                     ))
                                     .child(button("価格欄を空にする", cx, move |s, cx| {
                                         s.form.products[n].clear_quote(cx);
+                                        s.state.refocus = true;
                                         Ok(())
                                     })),
                             )
@@ -2238,9 +2239,18 @@ impl Render for Dashboard {
             .bg(rgb(0xf9fbfc))
             .text_color(rgb(0x17323a))
             .text_size(px(15.))
-            .when(focus_navigation, |d| d.track_focus(focus)
-                .on_action(cx.listener(|_,_:&crate::field::Tab,w,cx|w.focus_next(cx)))
-                .on_action(cx.listener(|_,_:&crate::field::Prev,w,cx|w.focus_prev(cx))))
+            .when(focus_navigation, |d| d.track_focus(focus))
+            .when(focus_navigation || editing, |d| d
+                .on_action(cx.listener(|s,_:&crate::field::Tab,w,cx|{
+                    w.focus_next(cx);
+                    s.form.reveal_focus(w,cx);
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|s,_:&crate::field::Prev,w,cx|{
+                    w.focus_prev(cx);
+                    s.form.reveal_focus(w,cx);
+                    cx.notify();
+                })))
             .capture_any_mouse_down(cx.listener(|s,e: &gpui::MouseDownEvent,_,_| { if e.button == gpui::MouseButton::Left {s.state.mouse_down=true;} }))
             .capture_any_mouse_up(cx.listener(|s,e: &gpui::MouseUpEvent,_,_| { if e.button == gpui::MouseButton::Left {s.state.mouse_down=false;} }))
             .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|s,_,_,_|s.state.mouse_down=false))
@@ -2323,23 +2333,7 @@ impl Render for Dashboard {
                                                 cx.notify()
                                             }))
                                     })
-                                    .when(editing, |d| {
-                                        d.track_scroll(&self.form.scroll)
-                                            .on_action(cx.listener(
-                                                |s, _: &crate::field::Tab, w, cx| {
-                                                    w.focus_next(cx);
-                                                    s.form.reveal_focus(w, cx);
-                                                    cx.notify()
-                                                },
-                                            ))
-                                            .on_action(cx.listener(
-                                                |s, _: &crate::field::Prev, w, cx| {
-                                                    w.focus_prev(cx);
-                                                    s.form.reveal_focus(w, cx);
-                                                    cx.notify()
-                                                },
-                                            ))
-                                    })
+                                    .when(editing,|d|d.track_scroll(&self.form.scroll))
                                     .child(div().p_5().when(active==0 && compact,|d|d.p_2()).child(body)),
                             )
                             .when(window.viewport_size().width >= px(1080.) && key == 6 && self.has_assets(cx),|d|d.child(self.holdings_panel(cx,false).w(px(254.)).my_5().mr_5()))

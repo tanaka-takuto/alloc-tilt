@@ -458,3 +458,78 @@ fn trend_keeps_missing_valuations_and_excludes_settings(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     view.read_with(cx, |s, _| assert!(s.state.reduce_motion));
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn tab_returns_from_header_to_cash_input(cx: &mut gpui::TestAppContext) {
+    let (v, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        let form = Form::new(Some(&sample()), cx);
+        let original = form.values(cx);
+        Dashboard {
+            form,
+            history: vec![],
+            page: Page::Start,
+            error: String::new(),
+            state: Session {
+                original,
+                ..Default::default()
+            },
+        }
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(780.)));
+    cx.run_until_parked();
+    for k in ["cmd-2", "shift-tab", "tab"] {
+        cx.simulate_keystrokes(k);
+        cx.run_until_parked();
+    }
+    cx.simulate_input("9");
+    cx.run_until_parked();
+    v.read_with(cx, |s, cx| assert_eq!(s.form.account.text(3, cx), "920.00"));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn quote_clear_route(cx: &mut gpui::TestAppContext) {
+    let (v, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        let form = Form::new(Some(&sample()), cx);
+        let original = form.values(cx);
+        Dashboard {
+            form,
+            history: vec![],
+            page: Page::Start,
+            error: String::new(),
+            state: Session {
+                original,
+                ..Default::default()
+            },
+        }
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(1800.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-3");
+    cx.run_until_parked();
+    for label in [
+        "▸ 価格・ATHを編集",
+        "商品名",
+        "現在値（円）",
+        "価格欄を空にする",
+    ] {
+        let b = cx.debug_bounds(label).unwrap();
+        cx.simulate_click(
+            gpui::point(b.center().x, b.bottom() - px(14.)),
+            Default::default(),
+        );
+        cx.run_until_parked();
+        if label == "商品名" {
+            cx.simulate_keystrokes("cmd-a");
+            cx.run_until_parked();
+            cx.simulate_input("ABC");
+            cx.run_until_parked();
+        }
+    }
+    cx.simulate_keystrokes("cmd-2");
+    cx.run_until_parked();
+    v.read_with(cx, |s, _| assert!(matches!(s.page, Page::Edit)));
+}
