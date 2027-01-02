@@ -1,0 +1,188 @@
+#[path = "../src/cli_install.rs"]
+mod cli_install;
+
+use std::{
+    env, fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const APP: &str = "Applications/Alloc Tilt.app/Contents/MacOS/alloc-tilt";
+
+// Exercise the real current_exe and home resolution in a child process.
+// Do not mutate environment variables shared with other tests.
+#[test]
+fn isolated_settings() {
+    let Some(root) = env::var_os("ALLOC_TILT_TEST_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let action = env::var("ALLOC_TILT_TEST_ACTION").unwrap();
+    assert_eq!(
+        env::current_exe().unwrap(),
+        root.join(if action == "invalid" {
+            "Downloads/alloc-tilt"
+        } else {
+            APP
+        })
+    );
+    assert_eq!(env::home_dir().unwrap(), root);
+    let plan = cli_install::inspect().unwrap();
+    match action.as_str() {
+        "install" | "repair" => {
+            assert_eq!(plan.managed(), action == "repair");
+            assert!(!plan.configured());
+            assert_eq!(plan.problem, None);
+            plan.apply(false).unwrap();
+            let installed = cli_install::inspect().unwrap();
+            assert!(installed.configured());
+            installed.apply(false).unwrap();
+        }
+        "remove" => {
+            assert!(plan.managed());
+            plan.apply(true).unwrap();
+            assert!(!cli_install::inspect().unwrap().managed());
+        }
+        "conflict" | "invalid" => {
+            assert!(plan.problem.is_some());
+            assert!(plan.apply(false).is_err());
+            assert!(plan.apply(true).is_err());
+        }
+        "race" => {
+            fs::write(root.join(".zshrc"), "# simultaneous edit").unwrap();
+            assert!(plan.apply(false).is_err());
+            assert!(plan.apply(true).is_err());
+            assert_eq!(
+                fs::read(root.join(".zshrc")).unwrap(),
+                b"# simultaneous edit"
+            );
+        }
+        _ => panic!(),
+    }
+}
+
+fn fixture() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    let home = home(temp.path());
+    fs::create_dir_all(home.join(APP).parent().unwrap()).unwrap();
+    fs::create_dir(home.join("bin")).unwrap();
+    temp
+}
+
+fn home(base: &Path) -> PathBuf {
+    base.canonicalize().unwrap().join("Mac User's $HOME")
+}
+
+fn settings(home: &Path, action: &str) {
+    let exe = home.join(if action == "invalid" {
+        "Downloads/alloc-tilt"
+    } else {
+        APP
+    });
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    let next = home.join("test executable");
+    fs::copy(env::current_exe().unwrap(), &next).unwrap();
+    fs::rename(next, &exe).unwrap();
+    let output = Command::new(exe)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", home.join("bin"))
+        .env("ALLOC_TILT_TEST_ROOT", home)
+        .env("ALLOC_TILT_TEST_ACTION", action)
+        .args(["--exact", "isolated_settings", "--nocapture"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn reject_downloads_and_repair_a_moved_installation() {
+    let temp = fixture();
+    let original = home(temp.path());
+    settings(&original, "invalid");
+    assert!(!original.join(".zshrc").exists());
+    settings(&original, "install");
+    let moved = original.with_file_name("Moved User");
+    fs::rename(original, &moved).unwrap();
+    settings(&moved, "repair");
+    assert_eq!(
+        shell(&moved, "whence -p alloc-tilt").trim(),
+        moved.join(APP).to_str().unwrap()
+    );
+    settings(&moved, "remove");
+    assert!(!moved.join(".zshrc").exists());
+}
+
+fn shell(home: &Path, command: &str) -> String {
+    let out = Command::new("/bin/zsh")
+        .env_clear()
+        .env("HOME", home)
+        .env("ZDOTDIR", home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home)
+        .args(["-lic", command])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn login_shell_tracks_replaced_bundle_and_removal() {
+    let temp = fixture();
+    let home = home(temp.path());
+    fs::write(home.join(".zshrc"), "export EXISTING=kept\n").unwrap();
+    settings(&home, "install");
+    let exe = home.join(APP);
+    let replacement = home.join("update");
+    fs::copy(env!("CARGO_BIN_EXE_alloc-tilt"), &replacement).unwrap();
+    fs::rename(replacement, &exe).unwrap();
+    assert_eq!(
+        shell(&home, "print -r -- $EXISTING; whence -p alloc-tilt"),
+        format!("kept\n{}\n", exe.display())
+    );
+    let help: serde_json::Value = serde_json::from_str(&shell(&home, "alloc-tilt --help")).unwrap();
+    assert!(help["commands"].is_array());
+    settings(&home, "remove");
+    assert!(!home.join(".zlogin").exists());
+    assert_eq!(
+        fs::read(home.join(".zshrc")).unwrap(),
+        b"export EXISTING=kept\n"
+    );
+    assert_eq!(
+        shell(&home, "print -r -- $EXISTING; ! whence alloc-tilt"),
+        "kept\n"
+    );
+}
+
+#[test]
+fn protect_existing_files_links_and_edits() {
+    let temp = fixture();
+    let home = home(temp.path());
+    let command = home.join("bin/alloc-tilt");
+    fs::write(&command, "mine").unwrap();
+    settings(&home, "conflict");
+    assert_eq!(fs::read(&command).unwrap(), b"mine");
+    fs::remove_file(&command).unwrap();
+    symlink("missing", &command).unwrap();
+    settings(&home, "conflict");
+    assert_eq!(fs::read_link(&command).unwrap(), Path::new("missing"));
+    fs::remove_file(command).unwrap();
+    let rc = home.join(".zshrc");
+    symlink("missing", &rc).unwrap();
+    settings(&home, "conflict");
+    fs::remove_file(&rc).unwrap();
+    settings(&home, "race");
+    fs::remove_file(&rc).unwrap();
+    settings(&home, "install");
+    settings(&home, "race");
+    fs::write(&rc, "alias alloc-tilt=my-own").unwrap();
+    settings(&home, "conflict");
+    assert_eq!(fs::read(&rc).unwrap(), b"alias alloc-tilt=my-own");
+}
