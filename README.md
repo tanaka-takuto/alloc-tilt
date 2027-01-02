@@ -46,7 +46,7 @@
 
 CLI の `alloc-tilt contribute` は標準入力から `{"input": …, "deposit_yen": 50000}` の形式で受け取ります。`input` は `calculate` と同じ形式です。保存先にはアクセスしません。
 
-`purchases_yen` は買付合計、`retained_yen` は追加資金から現金に残す額です。`rows` の `added_yen` は各資産への配分額、`gap_yen` は入金後の目標額から試算後の残高を引いた額です。
+`purchases_yen` は買付合計、`retained_yen` は追加資金から現金に残す額です。`rows` の `added_yen` は各資産への配分額、`gap_yen` は入金後の目標額から試算後の残高を引いた額です。`rebalance_at_deposit` は入金直後の許容判定です。許容幅未設定なら null、範囲外でも円単位で目標額に一致すれば `rounded` です。
 
 ### 下落率と売買額を確認する
 

@@ -11,6 +11,7 @@ pub struct Contribution {
     pub purchases_yen: u64,
     pub retained_yen: u64,
     pub within_at_deposit: bool,
+    pub rebalance_at_deposit: Option<Rebalance>,
     pub rows: Vec<ContributionRow>,
 }
 
@@ -121,6 +122,7 @@ impl Input {
             purchases_yen: deposit - retained_yen,
             retained_yen,
             within_at_deposit: within,
+            rebalance_at_deposit: report.rebalance,
             rows,
         })
     }

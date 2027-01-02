@@ -34,7 +34,12 @@ pub(super) fn view(input: &Input, amount: &Entity<TextInput>, cx: &mut Context<D
     }
     let result = raw
         .parse::<u64>()
-        .map_err(|_| anyhow::anyhow!("追加投資額は半角数字で入力してください（例 50000）"))
+        .map_err(|e| match e.kind() {
+            std::num::IntErrorKind::PosOverflow => {
+                anyhow::anyhow!("追加投資額は{}以下にしてください", money(MAX))
+            }
+            _ => anyhow::anyhow!("追加投資額は半角数字で入力してください（例 50000）"),
+        })
         .and_then(|v| input.contribution(today(), v));
     let c = match result {
         Ok(c) => c,
@@ -51,12 +56,20 @@ pub(super) fn view(input: &Input, amount: &Entity<TextInput>, cx: &mut Context<D
         .child(title(format!("買付合計 {}", money(c.purchases_yen))))
         .child(format!("現金に残す額 {}", money(c.retained_yen)))
         .child(format!("入金後の総資産 {}", money(c.total_yen)));
-    let reason = if c.within_at_deposit {
-        "入金後は全資産が許容範囲内です。追加資金は現金に残します。"
-    } else {
-        "入金後の総資産で動的目標を再計算し、最低保有額を優先します。残りは目標までの不足額に比例して配分します。"
+    let reason = match c.rebalance_at_deposit {
+        Some(Rebalance::Within) => "入金後は全資産が許容範囲内です。追加資金は現金に残します。",
+        Some(Rebalance::Rounded) => {
+            "入金後は許容範囲外ですが、円単位では目標額と一致します。追加資金は現金に残します。"
+        }
+        Some(Rebalance::ToTarget) => "入金後は許容範囲外です。",
+        None => "許容幅は未設定です。入金後の目標額との差で判定します。",
     };
     panel = panel.child(summary).child(muted(reason));
+    if c.purchases_yen > 0 {
+        panel = panel.child(muted(
+            "最低保有額を優先し、残りは目標までの不足額に比例して配分します。",
+        ));
+    }
     for r in c.rows {
         let action = if r.asset == CASH {
             "現金に残す"

@@ -13,6 +13,20 @@ fn flat(cash: u64, stock: u64, bond: u64) -> Input {
 }
 
 #[test]
+fn distinguishes_unset_and_rounded_at_deposit() {
+    let mut i = flat(150001, 500002, 300001);
+    for expected in [None, Some(Rebalance::Rounded)] {
+        let c = i.contribution(today(), 50000).unwrap();
+        assert_eq!(c.rebalance_at_deposit, expected);
+        assert_eq!(c.purchases_yen, 0);
+        assert!(c.rows.iter().all(|r| r.gap_yen == 0));
+        for a in &mut i.plan.assets {
+            a.tolerance_bp = Some(0);
+        }
+    }
+}
+
+#[test]
 fn preserves_half_power_rounding_without_tolerance() {
     let mut i = flat(0, 4, 4);
     for (a, base) in i.plan.assets.iter_mut().zip([0, 4500, 5500]) {
