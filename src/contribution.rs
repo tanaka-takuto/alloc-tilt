@@ -1,9 +1,33 @@
 use super::*;
 
-record!(ContributionRequest {
+// Keep the integer token until the input is available, even when it exceeds u64.
+pub struct ContributionRequest {
     input: Input,
-    deposit_yen: u64
-});
+    deposit_yen: Box<serde_json::value::RawValue>,
+}
+
+impl<'de> Deserialize<'de> for ContributionRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            input: Input,
+            deposit_yen: Box<serde_json::value::RawValue>,
+        }
+        let Fields { input, deposit_yen } = named_record(d)?;
+        if !deposit_yen.get().bytes().all(|b| b.is_ascii_digit()) {
+            return Err(serde::de::Error::custom("deposit_yen"));
+        }
+        Ok(Self { input, deposit_yen })
+    }
+}
+
+impl ContributionRequest {
+    pub fn calculate(&self, day: Date) -> Result<Contribution> {
+        self.input
+            .contribution_from_digits(day, self.deposit_yen.get())
+    }
+}
 #[derive(Debug, Serialize)]
 pub struct Contribution {
     pub deposit_yen: u64,
@@ -27,32 +51,44 @@ pub struct ContributionRow {
 }
 
 impl Input {
-    /// Keep all existing balances, including cash. Only the deposit can move.
-    pub fn contribution(&self, day: Date, deposit: u64) -> Result<Contribution> {
+    pub fn contribution_from_digits(&self, day: Date, digits: &str) -> Result<Contribution> {
         ensure!(
-            (1..=MAX).contains(&deposit),
-            "追加投資額は1〜{MAX}円の整数で入力してください"
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()),
+            "追加投資額は半角数字で入力してください（例 50000）"
         );
-        ensure!(
-            self.plan.strategy == Strategy::Weighted && !self.data.missing(),
-            "現行方式で保有資産を登録してください"
-        );
-        // The input has not been validated yet. Never sum unchecked JSON amounts.
-        let available = self
-            .data
+        let amount = digits
+            .parse::<u64>()
+            .map_err(|_| self.deposit_range_error())?;
+        self.contribution(day, amount)
+    }
+
+    fn deposit_limit(&self) -> u64 {
+        self.data
             .positions
             .iter()
             .fold(MAX.saturating_sub(self.data.cash), |left, p| {
                 left.saturating_sub(p.value)
-            });
+            })
+    }
+
+    fn deposit_range_error(&self) -> anyhow::Error {
+        match self.deposit_limit() {
+            0 => anyhow::anyhow!("総資産が上限の{MAX}円以上です。追加投資はできません"),
+            available => anyhow::anyhow!(
+                "追加投資額は1〜{available}円の整数で入力してください。入金後の総資産の上限は{MAX}円です"
+            ),
+        }
+    }
+
+    /// Keep all existing balances, including cash. Only the deposit can move.
+    pub fn contribution(&self, day: Date, deposit: u64) -> Result<Contribution> {
         ensure!(
-            available > 0,
-            "総資産が上限の{MAX}円以上です。追加投資はできません"
+            self.plan.strategy == Strategy::Weighted && !self.data.missing(),
+            "現行方式で保有資産を登録してください"
         );
-        ensure!(
-            deposit <= available,
-            "入金後の総資産が上限の{MAX}円を超えます。追加投資額は1〜{available}円の整数で入力してください"
-        );
+        if !(1..=self.deposit_limit()).contains(&deposit) {
+            return Err(self.deposit_range_error());
+        }
         let mut funded = self.clone();
         funded.data.cash += deposit;
         let evaluated = funded.evaluate(day)?;

@@ -44,15 +44,7 @@ pub(super) fn view(input: &Input, amount: &Entity<TextInput>, cx: &mut Context<D
             "1円以上の整数を入力すると、買付額と現金に残す額を表示します。",
         ));
     }
-    let result = raw
-        .parse::<u64>()
-        .map_err(|e| match e.kind() {
-            std::num::IntErrorKind::PosOverflow => {
-                anyhow::anyhow!("追加投資額は{}以下にしてください", money(MAX))
-            }
-            _ => anyhow::anyhow!("追加投資額は半角数字で入力してください（例 50000）"),
-        })
-        .and_then(|v| input.contribution(today(), v));
+    let result = input.contribution_from_digits(today(), raw);
     let c = match result {
         Ok(c) => c,
         Err(e) => {

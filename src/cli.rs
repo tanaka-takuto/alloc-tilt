@@ -67,6 +67,9 @@ pub fn run(args: &[String]) -> Result<Value> {
         ["contribute"] => {
             let request: ContributionRequest = serde_json::from_reader(std::io::stdin().lock())
                 .map_err(|e| {
+                    if e.line() == 0 {
+                        return anyhow::anyhow!(contribution_help());
+                    }
                     anyhow::anyhow!(
                         "JSON の{}行{}列を確認してください。{}",
                         e.line(),
@@ -74,9 +77,7 @@ pub fn run(args: &[String]) -> Result<Value> {
                         contribution_help()
                     )
                 })?;
-            return Ok(json!(
-                request.input.contribution(today(), request.deposit_yen)?
-            ));
+            return Ok(json!(request.calculate(today())?));
         }
         ["calculate"] => {
             let i: Input = serde_json::from_reader(std::io::stdin().lock())?;

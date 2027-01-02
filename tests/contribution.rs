@@ -62,6 +62,38 @@ fn funded_reasons_include_every_trigger_and_respect_boundaries() {
 }
 
 #[test]
+fn near_limit_uses_remaining_room_on_the_first_attempt() {
+    let i = flat(MAX - 7, 1, 1);
+    let input = serde_json::to_string(&i).unwrap();
+    for amount in ["9000000000000001", "18446744073709551616", "6"] {
+        let request = format!(r#"{{"deposit_yen":{amount},"input":{input}}}"#);
+        let parsed: ContributionRequest = serde_json::from_str(&request).unwrap();
+        assert!(
+            parsed
+                .calculate(today())
+                .unwrap_err()
+                .to_string()
+                .contains("1〜5円")
+        );
+    }
+    assert!(i.contribution_from_digits(today(), "5").is_ok());
+    for amount in [
+        "1e0",
+        "1.0",
+        r#""1""#,
+        "-1",
+        "null",
+        "true",
+        "[]",
+        r#"1,"deposit_yen":2"#,
+    ] {
+        let request = format!(r#"{{"input":{input},"deposit_yen":{amount}}}"#);
+        assert!(serde_json::from_str::<ContributionRequest>(&request).is_err());
+    }
+    assert!(serde_json::from_str::<ContributionRequest>(&format!("[{input},1]")).is_err());
+}
+
+#[test]
 fn cli_reports_input_range_even_beyond_u64() {
     use std::{
         io::Write,
@@ -102,11 +134,7 @@ fn cli_reports_input_range_even_beyond_u64() {
         assert!(!o.status.success());
         assert!(o.stdout.is_empty());
         let value: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
-        let ceiling = if (max - 79..=max).contains(&amount) {
-            max - 80
-        } else {
-            max
-        };
+        let ceiling = max - 80;
         assert!(
             value["error"]
                 .as_str()
