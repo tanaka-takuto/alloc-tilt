@@ -131,31 +131,27 @@ impl Dashboard {
         rows.reverse();
         rows
     }
-    pub(super) fn trend(&self) -> Div {
-        let mut view = card()
-            .child(title("総資産の推移"))
-            .child(muted("評価日順・合計が分かる直近6件"));
-        let rows = self.timeline();
-        let recent = rows.iter().filter_map(|r| r.total.map(|n| (r, n))).take(6);
-        let max = recent.clone().map(|(_, n)| n).max().unwrap_or(1).max(1);
-        for (r, total) in recent {
-            let tag = r
-                .revision
-                .map(|v| format!("#{v}"))
-                .unwrap_or_else(|| "過去分".into());
-            view = view.child(
-                stack()
-                    .gap_1()
-                    .child(
-                        line()
-                            .justify_between()
-                            .child(muted(format!("{}　{tag}", r.date)))
-                            .child(money(total)),
+    pub(super) fn trend(&self, cx: &mut Context<Self>) -> Div {
+        let mut rows = self.timeline();
+        rows.retain(|r| r.day.is_some() || r.total.is_some());
+        graphs::trend(
+            rows.iter()
+                .take(12)
+                .rev()
+                .map(|r| {
+                    (
+                        r.date,
+                        r.total,
+                        r.revision
+                            .map(|v| format!("#{v}"))
+                            .unwrap_or_else(|| "過去分".into()),
                     )
-                    .child(bar((total as u128 * 10000 / max as u128) as u64, 0x81989e)),
-            );
-        }
-        view
+                })
+                .collect(),
+            self.state.viewport.is_some_and(|v| v.width < px(900.)),
+            &self.state,
+            cx,
+        )
     }
     fn prepare(&mut self, csv: String) -> Result<()> {
         let store = self.current_store()?;
