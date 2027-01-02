@@ -87,7 +87,7 @@ fn settings(home: &Path, action: &str) {
     let output = Command::new(exe)
         .env_clear()
         .env("HOME", home)
-        .env("PATH", home.join("bin"))
+        .env("PATH", "/usr/bin:/bin")
         .env("ALLOC_TILT_TEST_ROOT", home)
         .env("ALLOC_TILT_TEST_ACTION", action)
         .args(["--exact", "isolated_settings", "--nocapture"])
@@ -166,6 +166,7 @@ fn protect_existing_files_links_and_edits() {
     let temp = fixture();
     let home = home(temp.path());
     let command = home.join("bin/alloc-tilt");
+    fs::write(home.join(".zshrc"), "export PATH=\"$HOME/bin:$PATH\"").unwrap();
     fs::write(&command, "mine").unwrap();
     settings(&home, "conflict");
     assert_eq!(fs::read(&command).unwrap(), b"mine");
@@ -175,6 +176,10 @@ fn protect_existing_files_links_and_edits() {
     assert_eq!(fs::read_link(&command).unwrap(), Path::new("missing"));
     fs::remove_file(command).unwrap();
     let rc = home.join(".zshrc");
+    fs::remove_file(&rc).unwrap();
+    fs::write(home.join(".zprofile"), "unsetopt RCS").unwrap();
+    settings(&home, "conflict");
+    fs::remove_file(home.join(".zprofile")).unwrap();
     symlink("missing", &rc).unwrap();
     settings(&home, "conflict");
     fs::remove_file(&rc).unwrap();

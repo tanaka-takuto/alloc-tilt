@@ -41,8 +41,13 @@ impl Panel {
                     } else {
                         "新規作成"
                     };
+                    let when = if p.name == ".zshrc" {
+                        "対話型 zsh の起動時"
+                    } else {
+                        "ログイン zsh の起動時"
+                    };
                     format!(
-                        "~/{} を{verb}し、ログイン時に PATH の末尾に次の場所を追加します。\n{}",
+                        "~/{} を{verb}し、{when}に PATH の末尾に次の場所を追加します。\n{}",
                         p.name, p.directory
                     )
                 };
@@ -71,7 +76,9 @@ impl Panel {
                                 *panel = Self::inspect();
                                 if let Err(e) = result {
                                     panel.message = format!("変更結果を確認してください。{e:#}");
-                                } else if remove {
+                                } else if remove
+                                    && panel.plan.as_ref().is_some_and(|p| !p.managed())
+                                {
                                     panel.message = "CLI の設定を解除しました。".into();
                                 }
                                 Ok(())
@@ -83,21 +90,14 @@ impl Panel {
                 view = view.child(format!("利用を確認できません。{problem}"));
             } else if p.configured() {
                 view = view
-                    .child(format!("~/{} に PATH を設定済み", p.name))
-                    .child(muted(
-                        "新しいターミナルで alloc-tilt --help を実行してください。",
-                    ));
-                if p.custom {
-                    view = view.child(muted("既存の起動設定は実行していません。type -a alloc-tilt で参照先を確認してください。"));
-                }
+                    .child(format!("~/{} に設定を作成済み（コマンドの参照先は未確認）", p.name))
+                    .child(muted("新しいターミナルで type -a alloc-tilt を実行してください。"))
+                    .child(muted(format!("先頭の参照先が次のパスと一致する場合だけ、alloc-tilt --help を実行してください。\n{}/alloc-tilt",p.directory)));
             } else {
                 let (status, label) = if p.managed() {
                     ("アプリの場所が変わりました。", "CLI を修復")
                 } else {
-                    (
-                        "アプリの CLI を alloc-tilt コマンドで使えます。",
-                        "CLI をインストール",
-                    )
+                    ("CLI は未設定です。", "CLI をインストール")
                 };
                 view = view.child(muted(status));
                 actions = actions.child(button(label, cx, |s, _| {

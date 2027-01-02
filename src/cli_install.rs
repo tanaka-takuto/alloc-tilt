@@ -29,7 +29,6 @@ pub struct Plan {
     pub directory: String,
     owned: Option<Owned>,
     pub problem: Option<String>,
-    pub custom: bool,
 }
 
 fn exists(path: &Path) -> Result<bool> {
@@ -103,10 +102,8 @@ impl Environment {
         let home = env::home_dir().context("ホームフォルダが見つかりません")?;
         Ok(Self {
             custom_zdotdir: env::var_os("ZDOTDIR").is_some_and(|p| Path::new(&p) != home),
-            home,
-            exe: env::current_exe()?,
-            applications: "/Applications".into(),
             paths: env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                .chain([home.join("bin"), home.join(".local/bin")])
                 .chain(
                     [
                         "/usr/local/bin",
@@ -119,6 +116,9 @@ impl Environment {
                     .map(PathBuf::from),
                 )
                 .collect(),
+            home,
+            exe: env::current_exe()?,
+            applications: "/Applications".into(),
         })
     }
 
@@ -155,7 +155,6 @@ impl Environment {
         );
         let mut owned = None;
         let mut available = None;
-        let mut custom = false;
         let mut problem = self.validate().err().map(|e| e.to_string());
         for name in STARTUP {
             let path = self.home.join(name);
@@ -173,13 +172,13 @@ impl Environment {
                     ensure!(owned.replace(record).is_none(), "CLI の設定が複数あります");
                 }
                 Ok((bytes, _)) => {
-                    custom = true;
-                    let text = String::from_utf8_lossy(&bytes);
+                    let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
                     if [
                         "alloc-tilt",
-                        "Alloc Tilt",
-                        "ZDOTDIR",
-                        "NO_RCS",
+                        "alloc tilt",
+                        "zdotdir",
+                        "no_rcs",
+                        "norcs",
                         "unsetopt rcs",
                     ]
                     .iter()
@@ -216,7 +215,6 @@ impl Environment {
             name: name.unwrap_or(".zshrc"),
             directory,
             owned,
-            custom,
             problem,
         })
     }
