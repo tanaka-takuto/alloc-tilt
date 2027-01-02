@@ -32,10 +32,57 @@ actions!(
     ]
 );
 
+pub fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',')
+        }
+        out.push(c)
+    }
+    out
+}
+
+fn yen_text(s: &str) -> String {
+    let normalized: String = s
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
+            '，' => ',',
+            _ => c,
+        })
+        .collect();
+    let raw = normalized
+        .strip_prefix(['¥', '￥'])
+        .unwrap_or(&normalized)
+        .trim();
+    let raw = raw.strip_suffix('円').unwrap_or(raw).trim();
+    let digits = raw.replace(',', "");
+    if !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (!raw.contains(',') || digits.parse::<u64>().is_ok_and(|v| grouped(v) == raw))
+    {
+        digits
+    } else {
+        s.to_owned()
+    }
+}
+
+#[test]
+fn normalize_single_amount_only() {
+    assert_eq!(yen_text(" ￥１，２３４，５６７ 円\n"), "1234567");
+    for bad in ["1,23", "10\n20", "1.20", "-1", "1,2,3", "3万"] {
+        assert_eq!(yen_text(bad), bad);
+    }
+}
+
 pub struct TextInput {
+    pub yen: bool,
     focus_handle: FocusHandle,
     pub content: SharedString,
-    pub edited_on: Option<String>,
+
     placeholder: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -46,6 +93,13 @@ pub struct TextInput {
 }
 
 impl TextInput {
+    pub fn composing(&self) -> bool {
+        self.marked_range.is_some()
+    }
+    pub fn focus_selected(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.focus_handle, cx);
+        self.select_all(&SelectAll, w, cx)
+    }
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
@@ -113,6 +167,10 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.yen && !self.focus_handle.is_focused(window) {
+            self.focus_selected(window, cx);
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         window.request_virtual_keyboard();
@@ -202,6 +260,7 @@ impl TextInput {
             return self.content.len();
         }
         line.closest_index_for_x(position.x - bounds.left())
+            .min(self.content.len())
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -346,11 +405,13 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        self.edited_on = Some(
-            time::OffsetDateTime::now_local()
-                .map(|v| v.date().to_string())
-                .unwrap_or_default(),
-        );
+        let normalized;
+        let new_text = if self.yen {
+            normalized = yen_text(new_text);
+            normalized.as_str()
+        } else {
+            new_text
+        };
         cx.refresh_windows();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
@@ -376,11 +437,6 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        self.edited_on = Some(
-            time::OffsetDateTime::now_local()
-                .map(|v| v.date().to_string())
-                .unwrap_or_default(),
-        );
         cx.refresh_windows();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
@@ -505,7 +561,15 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = input.content.clone();
+        let content = if input.yen
+            && !input.focus_handle.is_focused(window)
+            && !input.composing()
+            && let Ok(n) = input.content.parse::<u64>()
+        {
+            grouped(n).into()
+        } else {
+            input.content.clone()
+        };
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
@@ -562,6 +626,11 @@ impl Element for TextElement {
         } else {
             px(0.)
         };
+        let offset = if input.yen {
+            offset - (bounds.size.width - line.width - px(4.)).max(px(0.))
+        } else {
+            offset
+        };
         let mut bounds = bounds;
         bounds.origin.x -= offset;
         let (selection, cursor) = if selected_range.is_empty() {
@@ -613,6 +682,7 @@ impl Element for TextElement {
     ) {
         let mut bounds = bounds;
         bounds.origin.x -= prepaint.offset;
+        bounds.size.width += prepaint.offset.min(px(0.));
         let focus_handle = self.input.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,
@@ -678,7 +748,11 @@ impl Render for TextInput {
             .hover(|el| el.border_color(rgb(0x76a09e)))
             .focus(|el| el.border_color(rgb(0x078675)).shadow_sm())
             .line_height(px(24.))
-            .text_size(px(15.))
+            .text_size(px(if self.yen { 19. } else { 15. }))
+            .when(self.yen, |d| {
+                d.font_weight(gpui::FontWeight::SEMIBOLD)
+                    .border_color(rgb(0xdbe6e6))
+            })
             .child(
                 div()
                     .h(px(24. + 4. * 2.))
@@ -723,7 +797,7 @@ pub fn field(value: String, cx: &mut App) -> Entity<TextInput> {
     cx.new(|cx| TextInput {
         focus_handle: cx.focus_handle().tab_stop(true),
         content: value.into(),
-        edited_on: None,
+        yen: false,
         placeholder: "".into(),
         selected_range: 0..0,
         selection_reversed: false,

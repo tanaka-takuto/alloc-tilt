@@ -283,8 +283,7 @@ fn shortcuts_keep_focus_visible_and_respect_selection(cx: &mut gpui::TestAppCont
             cx.run_until_parked();
             v.read_with(cx, |s, cx| assert_eq!(s.form.account.text(3, cx), "920.00"));
         } else if matches!(case, Case::Quote) {
-            for label in ["▸ 価格・ATHを編集", "現在値（円）", "▾ 価格を閉じる"]
-            {
+            for label in ["価格操作 1", "基準価額（円）", "価格操作 1"] {
                 let b = cx.debug_bounds(label).unwrap();
                 cx.simulate_click(
                     point(b.center().x, b.bottom() - px(14.)),
@@ -541,9 +540,10 @@ fn quote_clear_route(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("cmd-3");
     cx.run_until_parked();
     for label in [
-        "▸ 価格・ATHを編集",
+        "価格操作 1",
+        "設定操作 1",
         "商品名",
-        "現在値（円）",
+        "基準価額（円）",
         "価格欄を空にする",
     ] {
         let b = cx.debug_bounds(label).unwrap();
