@@ -150,3 +150,38 @@ fn cash_before_and_after_sale_and_unpriced_dust() {
     assert!(s.simulated.report.is_none());
     assert!(s.simulated.reason.unwrap().contains("少額"));
 }
+
+#[test]
+fn zero_value_has_no_drawdown_even_with_a_minimum_purchase() {
+    let mut i = weighted_sample();
+    i.plan.products.truncate(1);
+    i.plan.assets.truncate(2);
+    i.data.positions.truncate(1);
+    i.data.cash = 1000000;
+    i.data.positions[0].value = 9999;
+    let q = i.data.positions[0].quote.as_mut().unwrap();
+    q.nav = 8;
+    q.peak.as_mut().unwrap().nav = 10;
+    i.plan.assets[0].base_bp = FULL;
+    i.plan.assets[1].base_bp = 0;
+    i.plan.assets[1].minimum_yen = 250000;
+    i.plan.schedule = Some(Schedule {
+        first_yen: 1000000,
+        points: vec![AllocationPoint {
+            total_yen: 1009999,
+            allocations: i
+                .plan
+                .assets
+                .iter()
+                .map(|a| Allocation {
+                    asset: a.name.clone(),
+                    base_bp: 5000,
+                })
+                .collect(),
+        }],
+    });
+    let s = i.simulate(today(), &[shock("海の株式", 9999)]).unwrap();
+    assert_eq!(s.current.drawdown_bp, [None, Some(2000)]);
+    assert_eq!(s.simulated.drawdown_bp, [None, None]);
+    assert_eq!(s.simulated.report.unwrap().rows[1].trade, 250000);
+}

@@ -19,6 +19,7 @@ pub struct Outcome {
     pub report: Option<Report>,
     pub reason: Option<String>,
     pub funding: Option<Funding>,
+    pub drawdown_bp: Vec<Option<u64>>,
     pub balances: Vec<(String, u64, Option<u64>, u64)>,
 }
 
@@ -49,6 +50,16 @@ impl Outcome {
         Self {
             total,
             reason: i.unavailable(day),
+            drawdown_bp: i
+                .plan
+                .assets
+                .iter()
+                .enumerate()
+                .map(|(n, a)| {
+                    let row = &report.as_ref()?.rows[n];
+                    (a.name != CASH && row.value > 0).then_some(row.drop_bp)
+                })
+                .collect(),
             report,
             funding,
             balances: i
@@ -107,6 +118,7 @@ impl Input {
             && let Some(reason) = self.price_error(day)
         {
             simulated.report = None;
+            simulated.drawdown_bp.fill(None);
             simulated.funding = None;
             simulated.reason = Some(reason);
         }

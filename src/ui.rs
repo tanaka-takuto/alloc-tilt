@@ -1932,7 +1932,20 @@ impl Render for Dashboard {
                                     .min_h_0()
                                     .flex_1()
                                     .overflow_scroll()
-                                    .when(active==8,|d|{let Page::Crash(c)=&self.page else{unreachable!()};d.track_scroll(&c.scroll).on_action(cx.listener(|_,_: &crate::field::Tab,w,cx|w.focus_next(cx))).on_action(cx.listener(|_,_: &crate::field::Prev,w,cx|w.focus_prev(cx)))})
+                                    .when(active == 8, |d| {
+                                        let Page::Crash(c) = &self.page else { unreachable!() };
+                                        d.track_scroll(&c.scroll)
+                                            .on_action(cx.listener(|s, _: &crate::field::Tab, w, cx| {
+                                                w.focus_next(cx);
+                                                if let Page::Crash(c) = &s.page { c.reveal(w, cx); }
+                                                cx.notify()
+                                            }))
+                                            .on_action(cx.listener(|s, _: &crate::field::Prev, w, cx| {
+                                                w.focus_prev(cx);
+                                                if let Page::Crash(c) = &s.page { c.reveal(w, cx); }
+                                                cx.notify()
+                                            }))
+                                    })
                                     .when(editing, |d| {
                                         d.track_scroll(&self.form.scroll)
                                             .on_action(cx.listener(

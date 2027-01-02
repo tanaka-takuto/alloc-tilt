@@ -1,6 +1,6 @@
 use super::*;
 use crate::field::{TextInput, field};
-use gpui::{Entity, MouseButton, MouseMoveEvent};
+use gpui::{Entity, Focusable, MouseButton, MouseMoveEvent};
 
 pub(super) struct Crash {
     fields: Vec<(String, Entity<TextInput>)>,
@@ -22,16 +22,21 @@ impl Crash {
             scroll: Default::default(),
         }
     }
+    pub fn reveal(&self, window: &Window, cx: &App) {
+        crate::form::reveal_input(self.fields.iter().map(|(_, f)| f), &self.scroll, window, cx);
+    }
+    fn rate(f: &Entity<TextInput>, cx: &App) -> Option<u64> {
+        crate::form::bp(&f.read(cx).content)
+            .ok()
+            .filter(|&v| v < FULL)
+    }
     fn shocks(&self, cx: &App) -> Result<Vec<Shock>> {
         self.fields
             .iter()
             .map(|(name, f)| {
-                let bp = crate::form::bp(&f.read(cx).content)
-                    .ok()
-                    .filter(|&v| v < FULL)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("{name} は0〜99.99%で入力してください（小数第2位まで）")
-                    })?;
+                let bp = Self::rate(f, cx).ok_or_else(|| {
+                    anyhow::anyhow!("{name} は0〜99.99%で入力してください（小数第2位まで）")
+                })?;
                 Ok(Shock {
                     asset: name.clone(),
                     drop_bp: bp,
@@ -39,17 +44,16 @@ impl Crash {
             })
             .collect()
     }
-    fn set(s: &mut Dashboard, n: usize, bp: u64, cx: &mut Context<Dashboard>) {
+    fn set(s: &mut Dashboard, n: usize, bp: u64, w: &mut Window, cx: &mut Context<Dashboard>) {
         if let Page::Crash(state) = &mut s.page {
             state.dragging = Some(n);
             state.fields[n].1 = field(percent(bp), cx);
+            w.focus(&state.fields[n].1.read(cx).focus_handle(cx), cx);
             cx.notify()
         }
     }
     fn slider(&self, n: usize, cx: &mut Context<Dashboard>) -> Div {
-        let selected = crate::form::bp(&self.fields[n].1.read(cx).content)
-            .ok()
-            .filter(|&v| v < FULL);
+        let selected = Self::rate(&self.fields[n].1, cx);
         let stop = |s: &mut Dashboard,
                     _: &gpui::MouseUpEvent,
                     _: &mut Window,
@@ -82,15 +86,15 @@ impl Crash {
                         .debug_selector(move || format!("下落 {n} {bp}"))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |s, _, _, cx| Self::set(s, n, bp, cx)),
+                            cx.listener(move |s, _, w, cx| Self::set(s, n, bp, w, cx)),
                         )
                         .on_mouse_move(cx.listener(
-                            move |s: &mut Dashboard, e: &MouseMoveEvent, _, cx| {
+                            move |s: &mut Dashboard, e: &MouseMoveEvent, w, cx| {
                                 if matches!(&s.page,Page::Crash(c) if c.dragging==Some(n))
                                     && e.pressed_button == Some(MouseButton::Left)
                                     && selected != Some(bp)
                                 {
-                                    Self::set(s, n, bp, cx)
+                                    Self::set(s, n, bp, w, cx)
                                 }
                             },
                         ))
@@ -141,6 +145,12 @@ impl Crash {
                     )
                     .child("%"),
             );
+            if Self::rate(f, cx).is_none() {
+                controls = controls.child(
+                    warning("0〜99.99%で入力してください（小数第2位まで）".into())
+                        .debug_selector(move || format!("下落率エラー {n}")),
+                );
+            }
         }
         let mut body = stack().child(controls);
         match self.shocks(cx).and_then(|s| i.simulate(today(), &s)) {
@@ -236,10 +246,10 @@ fn asset(label: &str, o: &Outcome, n: usize) -> Div {
             ))
             .child(div().text_color(rgb(0x096e63)).child(trade_text(row)));
         if row.asset != CASH {
-            d = d.child(muted(format!(
-                "最高値からの加重下落率 {}%",
-                percent(row.drop_bp)
-            )))
+            d = d.child(muted(match o.drawdown_bp[n] {
+                None => "保有なし・加重下落率なし".to_owned(),
+                Some(bp) => format!("最高値からの加重下落率 {}%", percent(bp)),
+            }));
         }
         if row.cap_applied == Some(true) {
             d = d.child(muted("上限適用"))
@@ -322,5 +332,91 @@ fn isolated_crash_controls(cx: &mut gpui::TestAppContext) {
         assert!(c.shocks(cx).unwrap().iter().all(|s| s.drop_bp == 0));
         assert_eq!(s.history, [entry]);
         assert_eq!(s.form.values(cx), before);
+    });
+}
+
+#[gpui::test]
+fn tab_reveals_shock_fields(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        let mut input = sample();
+        for n in 2..15 {
+            let mut a = input.plan.assets[1].clone();
+            a.name = format!("架空資産{n}");
+            a.base_bp = 0;
+            input.plan.assets.push(a);
+        }
+        let history = vec![Entry {
+            snapshot: Snapshot {
+                version: input.plan.version(),
+                revision: 1,
+                previous: String::new(),
+                as_of: today().to_string(),
+                saved_at: 0,
+                report: None,
+                input,
+            },
+            checksum: "sample".into(),
+        }];
+        Dashboard {
+            page: Page::Crash(Crash::new(&history, cx)),
+            history,
+            form: Form::new(None, cx),
+            state: Session::default(),
+            error: String::new(),
+        }
+    });
+    cx.simulate_resize(gpui::size(px(640.), px(600.)));
+    cx.run_until_parked();
+    let p = cx.debug_bounds("追加下落率 0").unwrap().center();
+    cx.simulate_click(p, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("100");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("下落率エラー 0").unwrap().bottom() < px(600.));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("10");
+    cx.run_until_parked();
+    for key in ["tab", "shift-tab"] {
+        for _ in 0..12 {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
+        let n = if key == "tab" { 12 } else { 0 };
+        let viewport = view.read_with(cx, |s, _| {
+            let Page::Crash(c) = &s.page else { panic!() };
+            c.scroll.bounds()
+        });
+        let b = cx
+            .debug_bounds(if n == 12 {
+                "追加下落率 12"
+            } else {
+                "追加下落率 0"
+            })
+            .unwrap();
+        assert!(
+            b.top() >= viewport.top() && b.bottom() <= viewport.bottom(),
+            "{b:?} {viewport:?}"
+        );
+    }
+
+    view.update(cx, |s, cx| {
+        let Page::Crash(c) = &s.page else { panic!() };
+        c.scroll.set_offset(gpui::point(px(0.), px(-500.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let p = cx.debug_bounds("下落 12 3500").unwrap().center();
+    cx.simulate_click(p, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("35.4");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        let Page::Crash(c) = &s.page else { panic!() };
+        let shocks = c.shocks(cx).unwrap();
+        assert_eq!(shocks[0].drop_bp, 1000);
+        assert_eq!(shocks[12].drop_bp, 3540);
     });
 }
