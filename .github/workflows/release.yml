@@ -58,6 +58,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Recheck protections and version on retries
+        id: recheck
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -101,4 +102,5 @@ jobs:
       - name: Publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ steps.recheck.outputs.previous }}
         run: script/release/publish.sh

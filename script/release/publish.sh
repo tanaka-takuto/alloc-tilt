@@ -12,11 +12,19 @@ verify_target() {
 }
 verify_target
 marker="<!-- alloc-tilt:$GITHUB_SHA -->"
-notes="Apple Silicon / macOS 15 以降。Developer ID 署名・公証なし。初回起動を macOS が制限する場合があります。README の配布手順を確認してください。
-$marker"
 if gh release view "$TAG" --json isDraft,body --jq '[.isDraft,.body]' > "$RUNNER_TEMP/release-state"; then
     jq -e --arg marker "$marker" '.[0] == true and (.[1] | endswith($marker))' "$RUNNER_TEMP/release-state"
 else
+    fields=(-f "tag_name=$TAG")
+    if [[ -n "${PREVIOUS_TAG:-}" ]]; then
+        fields+=(-f "previous_tag_name=$PREVIOUS_TAG")
+    fi
+    body=$(gh api "$repo/releases/generate-notes" --method POST "${fields[@]}" --jq .body)
+    notes="Apple Silicon / macOS 15 以降。Developer ID 署名・公証なし。初回起動の注意点は README をご確認ください。
+
+$body
+
+$marker"
     gh release create "$TAG" --draft --verify-tag --target "$GITHUB_SHA" --title "Alloc Tilt $VERSION" --notes "$notes"
 fi
 gh release upload "$TAG" --clobber target/dist/Alloc-Tilt-arm64.zip target/dist/appcast.xml
