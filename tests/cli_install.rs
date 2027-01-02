@@ -31,6 +31,12 @@ fn isolated_settings() {
     assert_eq!(env::home_dir().unwrap(), root);
     let plan = cli_install::inspect().unwrap();
     match action.as_str() {
+        "short-write" => {
+            plan.apply(false).unwrap_err();
+            let meta = root.join(plan.name).metadata().unwrap();
+            assert_eq!(meta.len(), 512);
+            assert_eq!(meta.mode() & 0o777, 0);
+        }
         "install" | "repair" => {
             assert_eq!(plan.managed(), action == "repair");
             assert!(!plan.configured());
@@ -154,7 +160,17 @@ fn settings(home: &Path, action: &str) {
     let next = home.join("test executable");
     fs::copy(env::current_exe().unwrap(), &next).unwrap();
     fs::rename(next, &exe).unwrap();
-    let output = Command::new(exe)
+    let mut child = if action == "short-write" {
+        // Limit this child only. Ignore SIGXFSZ so write_all gets EFBIG.
+        let mut shell = Command::new("/bin/zsh");
+        shell
+            .args(["-fc", r#"trap "" XFSZ; ulimit -f 1; exec "$@""#, "test"])
+            .arg(exe);
+        shell
+    } else {
+        Command::new(exe)
+    };
+    let output = child
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
@@ -169,6 +185,31 @@ fn settings(home: &Path, action: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn partial_script_is_not_sourced() {
+    for name in [".zshrc", ".zlogin"] {
+        let temp = fixture();
+        let original = home(temp.path());
+        let long = original.with_file_name("Long Home ".repeat(12));
+        fs::rename(original, &long).unwrap();
+        if name == ".zlogin" {
+            fs::write(long.join(".zshrc"), "# existing").unwrap();
+        }
+        settings(&long, "short-write");
+        let out = Command::new("/bin/zsh")
+            .env_clear()
+            .env("HOME", &long)
+            .env("ZDOTDIR", &long)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&long)
+            .args(["-lic", "print ready; ! whence alloc-tilt"])
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        assert_eq!(out.stdout, b"ready\n");
+    }
 }
 
 #[test]

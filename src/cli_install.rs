@@ -371,7 +371,7 @@ impl Plan {
             }
             on_publish(&dest, false);
             // Pin ownership at creation. O_EXCL also rejects dangling links.
-            // Start read-only so another writer cannot edit a partial script.
+            // A new shell must never read a partially written startup file.
             let fd = unix::openat(
                 home,
                 self.name,
@@ -381,7 +381,7 @@ impl Plan {
                     | OFlags::CLOEXEC
                     | OFlags::WRONLY
                     | OFlags::APPEND,
-                unix::Mode::RUSR,
+                unix::Mode::empty(),
             )
             .context("設定ファイルを新規作成できません")?;
             Ok(Some(fd.into()))
@@ -402,9 +402,12 @@ impl Plan {
         let contents = script(&self.directory);
         let stamp = stamp(&file, self.name, &contents)?;
         file.write_all(&contents)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        // Darwin requires owner write permission for fsetxattr. Keep the
+        // script unreadable until both data and ownership have been synced.
+        file.set_permissions(fs::Permissions::from_mode(0o200))?;
         unix::fsetxattr(&file, ATTRIBUTE, &stamp, XattrFlags::CREATE)?;
         file.sync_all()?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
         on_publish(&dest, true);
         let expected = Owned {
             name: self.name,
