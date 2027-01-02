@@ -75,7 +75,6 @@ fn aggregate(asset: &str) -> bool {
     // annotations and also check the joined spelling (合 計, Total Assets).
     let lower = asset
         .to_ascii_lowercase()
-        .replace("s&p", "sp")
         .replace("u.s.", "us")
         .replace("u.s ", "us ");
     // Keep annotation boundaries so an account or currency label cannot
@@ -134,15 +133,17 @@ fn aggregate(asset: &str) -> bool {
                 // A note can follow a fund, but cannot hide another
                 // component of a sum, as in "Stock (JPY) + Bonds".
                 || outside_end > offset + descriptor.len()
-                || lower.split_once("total").is_some_and(|(_, tail)| {
-                    tail.contains(['+', '&'])
-                        || tail.split(|c: char| !c.is_ascii_alphabetic()).any(|word| {
-                            matches!(word, "and" | "plus" | "including" | "incl" | "combined" | "with")
-                        })
-                })
-                || ["stock", "bond", "equities", "reit", "含む"]
+                || sum_expression(lower.split_once("total").map_or(&lower[..], |(_, tail)| tail))
+                || ["accounts", "全口座"]
                     .iter()
                     .any(|word| notes.contains(word))
+                || (["stock", "bond", "equities", "reit"]
+                    .iter()
+                    .any(|word| notes.contains(word))
+                    && !(descriptor == "return" && matches!(notes, "bondfund" | "stockfund" | "reitfund" | "equitiesfund")))
+                || notes.match_indices("含む").any(|(pos, _)| {
+                    !notes[..pos].trim_end_matches('を').trim_end_matches('金').ends_with("配当")
+                })
                 || [
                     "valuation",
                     "value",
@@ -155,6 +156,23 @@ fn aggregate(asset: &str) -> bool {
                 .iter()
                 .any(|word| name[offset..].contains(word))
         })
+}
+
+fn sum_expression(text: &str) -> bool {
+    // Keep the whole token around '&'. Only S&P (including S&P500)
+    // names an index; ETFs&Preferred lists two components.
+    text.contains('+')
+        || text
+            .split(|c: char| !c.is_alphanumeric() && c != '&')
+            .any(|word| {
+                if word.contains('&') {
+                    return word.trim_end_matches(|c: char| c.is_ascii_digit()) != "s&p";
+                }
+                matches!(
+                    word,
+                    "and" | "plus" | "including" | "incl" | "combined" | "with"
+                )
+            })
 }
 
 // Require a complete index descriptor. A prefix alone cannot distinguish
