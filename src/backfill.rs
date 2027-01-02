@@ -71,60 +71,68 @@ fn date(text: &str) -> Result<String> {
     Ok(date.to_string())
 }
 fn aggregate(asset: &str) -> bool {
-    let normalized = asset
-        .to_ascii_lowercase()
-        .split(|c: char| c.is_whitespace() || matches!(c, '_' | '-'))
-        .collect::<String>();
-    // Check text both inside and outside brackets. The entire heading may
-    // be enclosed, and a unit or a subtotal may itself be an annotation.
-    normalized
+    // NFKC has already folded full-width text. Keep word boundaries for
+    // annotations and also check the joined spelling (合 計, Total Assets).
+    let lower = asset.to_ascii_lowercase();
+    let compact: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
+    if aggregate_word(&compact) {
+        return true;
+    }
+    // Delimiters such as brackets can enclose the entire label. Keep
+    // English fund names like "Total Return" together across spaces.
+    let mut words = lower.split(|c: char| !c.is_alphanumeric() && !c.is_whitespace());
+    if words.any(|part| part.trim() == "total") {
+        return true;
+    }
+    lower
         .split(|c: char| !c.is_alphanumeric())
-        .any(aggregate_word)
+        .any(|word| word == "計")
 }
-fn aggregate_word(word: &str) -> bool {
-    let name = ["日本円", "千円", "万円", "円", "jpy", "yen"]
-        .iter()
-        .find_map(|unit| word.strip_suffix(unit))
-        .unwrap_or(word);
-    // Match accounting terms at the end, not fragments of fund names
-    // such as 時価総額加重 or 総合計画.
-    let stem = ["評価額", "資産額", "資産", "金額", "残高", "時価", "額"]
-        .iter()
-        .find_map(|suffix| name.strip_suffix(suffix))
-        .unwrap_or(name);
-    if ["合計", "総計", "小計", "総額", "総評価額", "総資産額"]
-        .iter()
-        .any(|term| name.starts_with(term) || name.ends_with(term) || stem.ends_with(term))
+
+fn aggregate_word(name: &str) -> bool {
+    // Keep 計画 and market-cap weighting intact when scanning a compound
+    // heading. Qualifiers may occur on either side of an accounting term.
+    let name = name.replace("計画", " ").replace("時価総額加重", " ");
+    if [
+        "合計",
+        "総計",
+        "小計",
+        "総額",
+        "総資産",
+        "総評価額",
+        "総時価",
+        "総残高",
+        "総保有額",
+        "総金額",
+        "資産計",
+        "資産額計",
+        "評価額計",
+        "残高計",
+        "金額計",
+        "grandtotal",
+        "subtotal",
+        "totalasset",
+        "assetstotal",
+        "assettotal",
+        "totalbalance",
+        "totalportfolio",
+        "totalvalue",
+        "totalamount",
+        "portfoliovalue",
+    ]
+    .iter()
+    .any(|term| name.contains(term))
     {
         return true;
     }
+    // A standalone Total is reserved. Total Return and Total Stock Market
+    // are valid names; a following word alone does not make them aggregates.
     matches!(
-        name,
-        "総資産"
-            | "総資産評価額"
-            | "総時価"
-            | "総残高"
-            | "総保有額"
-            | "総金額"
-            | "評価額計"
-            | "資産計"
-            | "資産額計"
-            | "計"
-            | "total"
-            | "totalassets"
-            | "assetstotal"
-            | "assettotal"
-            | "totalasset"
-            | "totalassetvalue"
-            | "totalbalance"
-            | "totalportfolio"
-            | "totalportfoliovalue"
-            | "totalvalue"
-            | "totalamount"
-            | "portfoliovalue"
-            | "subtotal"
-            | "grandtotal"
-    )
+        name.as_str(),
+        "計" | "total" | "totaljpy" | "totalyen" | "total円"
+    ) || name
+        .strip_prefix("total")
+        .is_some_and(|rest| rest.starts_with(|c: char| !c.is_ascii()))
 }
 fn amount(text: &str) -> Result<Option<u64>> {
     if text.is_empty() {
@@ -289,12 +297,12 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 let asset = if long { &cells[1] } else { &header[j] };
                 label(asset)?;
                 let key = name_key(asset);
-                ensure!(!aggregate(&key), "合計欄を除いてください（{asset}）");
                 ensure!(
                     seen.insert((day.clone(), key.clone())),
                     "{day} の {asset} が重複しています"
                 );
                 if !names.contains_key(&key) {
+                    ensure!(!aggregate(&key), "合計欄を除いてください（{asset}）");
                     assets.push(asset.clone());
                 }
                 ensure!(
