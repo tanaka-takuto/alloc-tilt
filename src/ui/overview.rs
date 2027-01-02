@@ -1,5 +1,6 @@
 use super::*;
 
+pub(super) const GAP_HINT: &str = "動的目標から現在の配分を引いた差です。丸めで増減の方向が円の差と異なるときは、目標額との差を円で示します。";
 struct Tip(String);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -35,7 +36,7 @@ fn difference(row: &Row) -> String {
     format!("{sign}{} pt", percent(target.abs_diff(current)))
 }
 
-pub(super) fn comparison(n: usize, row: &Row, asset: &Asset) -> Div {
+pub(super) fn comparison(n: usize, row: &Row, asset: &Asset, full: bool) -> Div {
     let label = asset_label(n, &row.asset);
     let gap = difference(row);
     stack()
@@ -45,7 +46,7 @@ pub(super) fn comparison(n: usize, row: &Row, asset: &Asset) -> Div {
             div()
                 .id(("comparison-name", n))
                 .font_weight(gpui::FontWeight::BOLD)
-                .truncate()
+                .when(!full, |d| d.truncate())
                 .child(label.clone())
                 .tooltip(tip(label)),
         )
@@ -54,7 +55,11 @@ pub(super) fn comparison(n: usize, row: &Row, asset: &Asset) -> Div {
                 .gap_1()
                 .justify_between()
                 .text_sm()
-                .child(format!("{}% → {}%", percent(row.current_bp), percent(row.target_bp)))
+                .child(format!(
+                    "{}% → {}%",
+                    percent(row.current_bp),
+                    percent(row.target_bp)
+                ))
                 .child(
                     div()
                         .id(("comparison-gap", n))
@@ -63,12 +68,13 @@ pub(super) fn comparison(n: usize, row: &Row, asset: &Asset) -> Div {
                         .bg(rgb(0xe3f2ef))
                         .text_color(rgb(0x095a51))
                         .child(gap)
-                        .tooltip(tip("動的目標から現在の配分を引いた差です。丸めで増減の方向が円の差と異なるときは、目標額との差を円で示します。".into())),
+                        .tooltip(tip(GAP_HINT.into())),
                 ),
         )
-        .child(bar(row.current_bp, 0x527cc1))
-        .child(bar(row.target_bp, 0x118377))
-        .when(asset.minimum_yen > 0, |d| d.child(minimum_label(asset, Some(row.value))))
+        .child(graphs::bullet(n, row))
+        .when(asset.minimum_yen > 0, |d| {
+            d.child(minimum_label(asset, Some(row.value)))
+        })
         .when_some(row.tolerance.as_ref(), |d, t| d.child(tolerance::status(t)))
 }
 
@@ -202,7 +208,7 @@ fn dashboard_and_input_actions_fit_both_window_sizes(cx: &mut gpui::TestAppConte
             cx.notify();
         });
         cx.run_until_parked();
-        visible(cx, "比較 2");
+        visible(cx, "比較 0");
         visible(cx, "保有資産へ →");
         cx.simulate_keystrokes("cmd-2");
         cx.run_until_parked();
@@ -212,5 +218,104 @@ fn dashboard_and_input_actions_fit_both_window_sizes(cx: &mut gpui::TestAppConte
         cx.run_until_parked();
         visible(cx, "現金残高（円）");
         visible(cx, "計算して確認");
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn shortcuts_keep_focus_visible_and_respect_selection(cx: &mut gpui::TestAppContext) {
+    use gpui::{MouseButton::Left, point, size};
+    enum Case {
+        Schedule,
+        Quote,
+        Drag,
+    }
+    for case in [Case::Schedule, Case::Quote, Case::Drag] {
+        let (v, cx) = cx.add_window_view(|_, cx| {
+            crate::field::bind(cx);
+            let mut input = sample();
+            if matches!(case, Case::Schedule) {
+                input.data = Data::absent();
+                input.plan.products.clear();
+                for a in input.plan.assets.iter_mut().skip(1) {
+                    a.name = format!("{}{}", a.name, "長".repeat(88));
+                }
+            }
+            let mut form = Form::new(Some(&input), cx);
+            let original = form.values(cx);
+            if matches!(case, Case::Schedule) {
+                form.add_point(cx);
+            }
+            Dashboard {
+                form,
+                history: vec![],
+                page: Page::Start,
+                error: String::new(),
+                state: Session {
+                    original,
+                    ..Default::default()
+                },
+            }
+        });
+        cx.simulate_resize(if matches!(case, Case::Schedule) {
+            size(px(640.), px(600.))
+        } else {
+            size(px(1100.), px(1800.))
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(if matches!(case, Case::Schedule) {
+            "cmd-2"
+        } else {
+            "cmd-3"
+        });
+        cx.run_until_parked();
+        if matches!(case, Case::Schedule) {
+            let b = cx.debug_bounds("現金の基本配分（%）").unwrap();
+            v.read_with(cx, |s, _| {
+                assert!(
+                    s.form
+                        .scroll
+                        .bounds()
+                        .contains(&point(b.center().x, b.bottom() - px(17.)))
+                )
+            });
+            cx.simulate_input("9");
+            cx.run_until_parked();
+            v.read_with(cx, |s, cx| assert_eq!(s.form.account.text(3, cx), "920.00"));
+        } else if matches!(case, Case::Quote) {
+            for label in ["▸ 価格・ATHを編集", "現在値（円）", "▾ 価格を閉じる"]
+            {
+                let b = cx.debug_bounds(label).unwrap();
+                cx.simulate_click(
+                    point(b.center().x, b.bottom() - px(14.)),
+                    Default::default(),
+                );
+                cx.run_until_parked();
+            }
+            cx.simulate_keystrokes("cmd-2");
+            cx.run_until_parked();
+            v.read_with(cx, |s, _| {
+                assert!(matches!(s.page, Page::Edit) && !s.form.products[0].expanded)
+            });
+        } else {
+            let b = cx.debug_bounds("現金残高（円）").unwrap();
+            let p = point(b.left() + px(6.), b.bottom() - px(17.));
+            cx.simulate_mouse_down(p, Left, Default::default());
+            cx.run_until_parked();
+            cx.simulate_keystrokes("cmd-2");
+            cx.run_until_parked();
+            v.read_with(cx, |s, _| assert!(matches!(s.page, Page::Holdings)));
+            cx.simulate_mouse_up(p, Left, Default::default());
+            cx.run_until_parked();
+            cx.simulate_keystrokes("cmd-3");
+            cx.run_until_parked();
+            cx.simulate_mouse_move(point(b.right() - px(10.), p.y), None, Default::default());
+            cx.run_until_parked();
+            cx.simulate_input("9");
+            cx.run_until_parked();
+            v.read_with(cx, |s, cx| {
+                assert_eq!(s.form.account.text(0, cx), "9200000")
+            });
+        }
     }
 }

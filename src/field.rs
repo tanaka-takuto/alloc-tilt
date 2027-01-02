@@ -134,6 +134,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.is_selecting &= event.pressed_button == Some(MouseButton::Left);
         if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
         }
