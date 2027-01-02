@@ -604,7 +604,14 @@ fn allocation_then_prices_preserve_old_records() {
         .unwrap()
         .nav -= 1;
     assert!(store.save(Some(&second), reduced).is_err());
-    assert_eq!(store.load().unwrap(), [first, second]);
+    let mut limited = weighted_sample();
+    limited.plan.assets[0].minimum_yen = 300000;
+    let third = store.save(Some(&second), limited.clone()).unwrap();
+    assert_eq!(third.snapshot.version, 5);
+    limited.plan.assets[0].minimum_yen = 1000001;
+    let fourth = store.save(Some(&third), limited).unwrap();
+    assert!(fourth.snapshot.report.is_none());
+    assert_eq!(store.load().unwrap(), [first, second, third, fourth]);
 }
 
 #[test]
