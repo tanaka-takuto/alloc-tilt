@@ -1,6 +1,9 @@
 name: Release
 on:
   workflow_call:
+    secrets:
+      SPARKLE_PRIVATE_KEY:
+        required: true
 
 permissions:
   contents: read
