@@ -267,6 +267,9 @@ fn summary(label: &str, o: &Outcome) -> Div {
     if let Some(reason) = &o.reason {
         return d.child(warning(reason.clone()));
     }
+    if let Some(decision) = o.report.as_ref().and_then(|r| r.rebalance) {
+        d = d.child(tolerance::decision(decision));
+    }
     if let Some(f) = &o.funding {
         d = d
             .child(format!("買付 {}　売却 {}", money(f.buy), money(f.sell)))
@@ -299,7 +302,8 @@ fn asset(label: &str, o: &Outcome, n: usize) -> Div {
                 percent(row.target_bp),
                 money(row.target)
             ))
-            .child(div().text_color(rgb(0x096e63)).child(trade_text(row)));
+            .child(div().text_color(rgb(0x096e63)).child(trade_text(row)))
+            .when_some(row.tolerance.as_ref(), |d, t| d.child(tolerance::status(t)));
         if row.asset != CASH {
             d = d.child(muted(match o.drawdown_bp[n] {
                 None => "保有なし・加重下落率なし".to_owned(),
