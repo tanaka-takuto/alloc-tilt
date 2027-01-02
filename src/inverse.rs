@@ -54,7 +54,7 @@ pub(super) fn weights(input: &Input, rows: &mut [Row]) -> Vec<BigUint> {
     capped(input, rows, raw)
 }
 pub(super) fn weighted(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint>> {
-    let raw = weighted::raw_weights(input, rows)?;
+    let raw = weighted::raw_weights(input, rows)?.values;
     Ok(capped(input, rows, raw))
 }
 fn capped(input: &Input, rows: &mut [Row], mut raw: Vec<BigUint>) -> Vec<BigUint> {

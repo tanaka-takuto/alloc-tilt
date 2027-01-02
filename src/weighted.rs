@@ -220,7 +220,7 @@ pub struct Change {
     pub composition_pt_1e5: i64,
 }
 
-fn rational_root(v: &Fraction) -> Option<Fraction> {
+pub(super) fn rational_root(v: &Fraction) -> Option<Fraction> {
     let n = v.numer().sqrt();
     if &n * &n != *v.numer() {
         return None;
@@ -251,15 +251,28 @@ fn scaled_root(v: &Fraction, scale: &BigUint) -> Fraction {
     )
 }
 
-pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint>> {
+pub(super) struct RawWeights {
+    pub values: Vec<BigUint>,
+    pub squares: Option<Vec<Fraction>>,
+}
+pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<RawWeights> {
     let mut weights = Vec::new();
     let mut roots = Vec::new();
-    let tolerance = input.plan.has_tolerance();
+    let mut squares = (input.plan.has_tolerance()
+        && input
+            .plan
+            .assets
+            .iter()
+            .any(|a| matches!(a.sensitivity, Sensitivity::Half | Sensitivity::OneHalf)))
+    .then(Vec::new);
     let scale = BigUint::from(10u64).pow(80);
     let bases = input.plan.base_weights(rows.iter().map(|r| r.value).sum());
     for ((asset, row), base) in input.plan.assets.iter().zip(rows).zip(bases) {
         if row.value == 0 && base.is_zero() && asset.name != CASH {
             weights.push(Fraction::zero());
+            if let Some(squares) = &mut squares {
+                squares.push(Fraction::zero());
+            }
             continue;
         }
         let remaining = input.remaining(&asset.name, None).with_context(|| {
@@ -273,12 +286,22 @@ pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint
             .to_u64()
             .unwrap();
         let multiplier = remaining.recip();
+        if let Some(squares) = &mut squares {
+            let power = match asset.sensitivity {
+                Sensitivity::Zero => 0,
+                Sensitivity::Half => 1,
+                Sensitivity::One => 2,
+                Sensitivity::OneHalf => 3,
+                Sensitivity::Two => 4,
+            };
+            squares.push(multiplier.pow(power) * base.pow(2));
+        }
         let weight = match asset.sensitivity {
             Sensitivity::Zero => Fraction::one(),
             Sensitivity::One => multiplier,
             Sensitivity::Two => &multiplier * &multiplier,
             Sensitivity::Half | Sensitivity::OneHalf => {
-                let root = if tolerance {
+                let root = if squares.is_some() {
                     shared_root(&multiplier, &mut roots, &scale)
                 } else {
                     // Keep the original rounding for historical snapshots.
@@ -294,8 +317,11 @@ pub(super) fn raw_weights(input: &Input, rows: &mut [Row]) -> Result<Vec<BigUint
         weights.push(weight * base);
     }
     let common: BigUint = weights.iter().map(Fraction::denom).product();
-    Ok(weights
-        .iter()
-        .map(|w| w.numer() * (&common / w.denom()))
-        .collect())
+    Ok(RawWeights {
+        squares,
+        values: weights
+            .iter()
+            .map(|w| w.numer() * (&common / w.denom()))
+            .collect(),
+    })
 }

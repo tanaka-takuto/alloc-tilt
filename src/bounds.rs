@@ -55,16 +55,19 @@ pub(super) fn allocate(
     input: &Input,
     rows: &mut [Row],
     total: u64,
-) -> Result<(Vec<BigUint>, Vec<u64>)> {
+) -> Result<(Vec<BigUint>, Vec<u64>, Option<Rebalance>)> {
     let raw = weighted::raw_weights(input, rows)?;
     let assets = &input.plan.assets;
-    let weights = solve(&raw, assets, rows, total, FULL as u128);
+    let weights = solve(&raw.values, assets, rows, total, FULL as u128);
     let mut yen = inverse::shares(total, &weights);
     // Keep fractional caps for the chart and ratios. Only resolve with whole
     // yen ceilings if largest-remainder rounding would breach a cap.
     if yen.iter().zip(assets).any(|(&v, a)| v > a.ceiling(total)) {
         let mut rounded_rows = rows.to_vec();
-        let adjusted = inverse::shares(total, &solve(&raw, assets, &mut rounded_rows, total, 1));
+        let adjusted = inverse::shares(
+            total,
+            &solve(&raw.values, assets, &mut rounded_rows, total, 1),
+        );
         for ((row, old), new) in rows.iter_mut().zip(&yen).zip(&adjusted) {
             if old != new {
                 row.yen_adjustment = Some(*new as i64 - *old as i64);
@@ -72,7 +75,17 @@ pub(super) fn allocate(
         }
         yen = adjusted;
     }
-    Ok((weights, yen))
+    let decision = input.plan.has_tolerance().then(|| {
+        tolerance::judge(
+            &input.plan,
+            rows,
+            &weights,
+            raw.squares.as_deref(),
+            &yen,
+            total,
+        )
+    });
+    Ok((weights, yen, decision))
 }
 fn solve(
     raw: &[BigUint],

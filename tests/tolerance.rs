@@ -174,3 +174,43 @@ fn reject_wrong_types_in_snapshot() {
         assert!(serde_json::from_value::<Snapshot>(data).is_err(), "{path}");
     }
 }
+
+// Alternating binomial coefficients cancel the first five orders of
+// 1 / (D+n), leaving a genuine difference smaller than 10^-80.
+#[test]
+fn near_boundary_does_not_depend_on_asset_order() {
+    for sign in [-1i64, 0, 1] {
+        let mut i = flat(340000);
+        i.data.cash = 480000;
+        i.plan.assets[0].base_bp = 6000;
+        let products = std::mem::take(&mut i.plan.products);
+        let positions = std::mem::take(&mut i.data.positions);
+        for (n, base, unit, peak) in [(0, 3000, 10625, 16), (1, 1000, 5625, 36)] {
+            i.plan.assets[n + 1].base_bp = base;
+            i.plan.assets[n + 1].sensitivity = Sensitivity::Half;
+            for (k, c) in [1, 5, 10, 10, 5, 1].into_iter().enumerate() {
+                let mut product = products[n].clone();
+                product.name.push_str(&k.to_string());
+                let mut pos = positions[n].clone();
+                pos.product = product.name.clone();
+                pos.value = c * unit;
+                let q = pos.quote.as_mut().unwrap();
+                let d = 100_000_000_000_000 + k as u64;
+                q.nav = (9 * d)
+                    .checked_add_signed(if k % 2 == 0 { sign } else { -sign })
+                    .unwrap();
+                q.peak.as_mut().unwrap().nav = peak * d;
+                i.plan.products.push(product);
+                i.data.positions.push(pos);
+            }
+        }
+        let decision = if sign <= 0 {
+            Rebalance::Within
+        } else {
+            Rebalance::ToTarget
+        };
+        check(&i, decision);
+        i.plan.assets.swap(1, 2);
+        check(&i, decision);
+    }
+}

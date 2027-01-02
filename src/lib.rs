@@ -541,7 +541,9 @@ impl Input {
         let mut rebalance = None;
         let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
             let (weights, targets) = if plan.needs_bounds() {
-                bounds::allocate(self, &mut rows, total)?
+                let (weights, targets, decision) = bounds::allocate(self, &mut rows, total)?;
+                rebalance = decision;
+                (weights, targets)
             } else {
                 let weights = if weighted {
                     inverse::weighted(self, &mut rows)?
@@ -558,9 +560,6 @@ impl Input {
             {
                 row.target_bp = bp;
                 row.target_pct_1e5 = Some(pct);
-            }
-            if plan.has_tolerance() {
-                rebalance = Some(tolerance::judge(plan, &mut rows, &weights, &targets, total));
             }
             (0, 0, targets)
         } else {

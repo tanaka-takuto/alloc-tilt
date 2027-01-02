@@ -1,5 +1,9 @@
 use super::*;
 use num_bigint::BigUint;
+use num_rational::Ratio;
+use num_traits::Zero;
+use std::cmp::Ordering;
+mod edge;
 
 // Only an omitted field may represent an absent setting or result.
 pub(super) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -73,14 +77,19 @@ pub(super) fn judge(
     plan: &Plan,
     rows: &mut [Row],
     weights: &[BigUint],
+    squares: Option<&[Ratio<BigUint>]>,
     targets: &[u64],
     total: u64,
 ) -> Rebalance {
     let sum: BigUint = weights.iter().sum();
     let mut trigger = false;
     let mut movable = false;
-    for (((row, asset), weight), &target) in
-        rows.iter_mut().zip(&plan.assets).zip(weights).zip(targets)
+    for (index, (((row, asset), weight), &target)) in rows
+        .iter_mut()
+        .zip(&plan.assets)
+        .zip(weights)
+        .zip(targets)
+        .enumerate()
     {
         let gap_yen = target as i64 - row.value as i64;
         movable |= gap_yen != 0;
@@ -89,12 +98,31 @@ pub(super) fn judge(
         } else if row.value > asset.ceiling(total) {
             Reason::Cap
         } else if let Some(width) = asset.tolerance_bp {
-            let current = &sum * row.value * FULL;
-            let ideal = weight * total * FULL;
-            let margin = &sum * total * width;
-            if &current + &margin < ideal {
+            let current = u128::from(row.value) * u128::from(FULL);
+            let margin = u128::from(total) * u128::from(width);
+            let compare = |edge: u128| {
+                let ideal = weight * total * FULL;
+                let threshold = &sum * edge;
+                // 80 decimal digits in each root give relative error < 1e-80.
+                // Clamped proportional shares move by at most the ratio of
+                // the largest and smallest relative changes. Even at MAX*FULL
+                // the absolute error is below 1e-59. Resolve close calls exactly.
+                let (lo, hi) = if ideal < threshold {
+                    (&ideal, &threshold)
+                } else {
+                    (&threshold, &ideal)
+                };
+                if let Some(squares) = squares
+                    && ((hi - lo) << 128usize) <= sum
+                {
+                    edge::compare(plan, squares, index, total, edge)
+                } else {
+                    ideal.cmp(&threshold)
+                }
+            };
+            if compare(current + margin) == Ordering::Greater {
                 Reason::Below
-            } else if current > ideal + margin {
+            } else if current > margin && compare(current - margin) == Ordering::Less {
                 Reason::Above
             } else {
                 Reason::Within
