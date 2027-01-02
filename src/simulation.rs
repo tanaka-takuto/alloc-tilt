@@ -101,7 +101,15 @@ impl Input {
             }
         }
         let report = after.evaluate_shocked(day, shocks)?;
-        let simulated = Outcome::new(&after, day, report);
+        let mut simulated = Outcome::new(&after, day, report);
+        // A position rounded down to zero must not hide a missing original price.
+        if simulated.report.is_some()
+            && let Some(reason) = self.price_error(day)
+        {
+            simulated.report = None;
+            simulated.funding = None;
+            simulated.reason = Some(reason);
+        }
         Ok(Simulation {
             loss_yen: current.total - simulated.total,
             current,

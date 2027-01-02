@@ -8,7 +8,7 @@ use gpui::{App, Div, Entity, Focusable, div, prelude::*, px, rgb};
 pub fn percent(bp: u64) -> String {
     format!("{}.{:02}", bp / 100, bp % 100)
 }
-fn bp(s: &str) -> Result<u64> {
+pub(crate) fn bp(s: &str) -> Result<u64> {
     let (whole, fraction) = s.split_once('.').unwrap_or((s, ""));
     ensure!(
         whole.len() <= 3 && fraction.len() <= 2 && fraction.bytes().all(|b| b.is_ascii_digit()),

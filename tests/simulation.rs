@@ -127,3 +127,26 @@ fn stdin_never_opens_store() {
         assert_eq!(home.path().read_dir().unwrap().count(), 0);
     }
 }
+
+#[test]
+fn cash_before_and_after_sale_and_unpriced_dust() {
+    let mut i = weighted_sample();
+    let s = i.simulate(today(), &[shock("海の株式", 3500)]).unwrap();
+    let f = s.simulated.funding.unwrap();
+    assert_eq!(f.buy, 215492);
+    assert_eq!(f.sell, 125099);
+    assert_eq!(f.required_cash, 90393);
+    assert_eq!(f.shortfall_before_sales, 15492);
+    assert_eq!(f.shortfall_after_sales, 0);
+    let mut p = i.plan.products[0].clone();
+    p.name = "少額".into();
+    i.data.positions.push(Position {
+        product: p.name.clone(),
+        value: 1,
+        quote: None,
+    });
+    i.plan.products.push(p);
+    let s = i.simulate(today(), &[shock("海の株式", 1)]).unwrap();
+    assert!(s.simulated.report.is_none());
+    assert!(s.simulated.reason.unwrap().contains("少額"));
+}
