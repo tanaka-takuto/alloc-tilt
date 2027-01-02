@@ -176,6 +176,25 @@ fn stdin_only_does_not_initialize_history() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["retained_yen"], 10);
     assert_eq!(value["purchases_yen"], 10);
+    let mut interrupted = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+        .env("HOME", home.path())
+        .arg("contribute")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(interrupted.stdout.take());
+    serde_json::to_writer(
+        interrupted.stdin.take().unwrap(),
+        &serde_json::json!({"input":flat(10,40,30),"deposit_yen":20}),
+    )
+    .unwrap();
+    let failure = interrupted.wait_with_output().unwrap();
+    assert!(!failure.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&failure.stderr).unwrap();
+    assert_eq!(error["saved"], false);
+    assert!(!error["error"].as_str().unwrap().contains("history"));
     assert!(
         !home
             .path()

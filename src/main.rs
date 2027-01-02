@@ -30,10 +30,15 @@ fn main() -> std::process::ExitCode {
                     .is_err()
                 {
                     let saved = args[0] == "import" || args[0] == "backfill" && args.len() == 2;
+                    let message = if saved {
+                        "結果を出力できません。再実行前に history と show を確認してください"
+                    } else {
+                        "結果を出力できません。出力先を確認して再実行してください"
+                    };
                     let _ = writeln!(
                         std::io::stderr(),
                         "{}",
-                        serde_json::json!({"error":"結果を出力できません。再実行前に history と show を確認してください","saved":saved})
+                        serde_json::json!({"error":message,"saved":saved})
                     );
                     return std::process::ExitCode::FAILURE;
                 }
