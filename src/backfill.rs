@@ -135,6 +135,7 @@ fn aggregate(asset: &str) -> bool {
                 // component of a sum, as in "Stock (JPY) + Bonds".
                 || outside_end > descriptor_end
                 || sum_expression(lower.split_once("total").map_or(&lower[..], |(_, tail)| tail))
+                || lists_components(notes, &lower)
                 || ends.iter().copied().filter(|&end| end > descriptor_end)
                     .scan(descriptor_end, |start, end| {
                         let note = &name[*start..end];
@@ -156,13 +157,46 @@ fn aggregate(asset: &str) -> bool {
         })
 }
 
-// Judge each note on its own. A dividend convention on a return index
-// never exempts another component of the same sum.
+// Read counts across brackets before granting any per-note exception.
+// 2口座 counts accounts, while 口座2 is a label.
+fn lists_components(notes: &str, label: &str) -> bool {
+    // Keep separators when reading account numbers: 口座1・2 is not 口座12.
+    if notes.contains("口座")
+        && label.split("口座").skip(1).any(|tail| {
+            let mut numbers = tail
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|s| !s.is_empty());
+            numbers.nth(1).is_some()
+        })
+    {
+        return true;
+    }
+    ["fund", "口座", "account", "配当"]
+        .iter()
+        .any(|unit| notes.matches(unit).nth(1).is_some())
+        || ["口座", "社", "件", "銘柄"].iter().any(|unit| {
+            notes.match_indices(unit).any(|(pos, _)| {
+                let prefix = &notes[..pos];
+                prefix.ends_with(|c: char| c.is_ascii_digit())
+                    || prefix.ends_with([
+                        '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千',
+                    ])
+                    || ["複数", "全", "両", "各"]
+                        .iter()
+                        .any(|count| prefix.ends_with(count))
+            })
+        })
+}
+
+// A dividend convention on a return index never exempts another
+// component of the same sum.
 fn aggregate_note(descriptor: &str, note: &str) -> bool {
     if descriptor == "return"
         && matches!(
             note,
             "配当含む"
+                | "配当込み"
+                | "配当金込み"
                 | "配当を含む"
                 | "配当金含む"
                 | "配当金を含む"
@@ -192,10 +226,6 @@ fn aggregate_note(descriptor: &str, note: &str) -> bool {
     ]
     .iter()
     .any(|word| note.contains(word))
-        || note.bytes().any(|b| b.is_ascii_digit())
-            && ["口座", "社", "件", "銘柄"]
-                .iter()
-                .any(|unit| note.contains(unit))
 }
 
 fn sum_expression(text: &str) -> bool {

@@ -176,6 +176,15 @@ fn aggregate_labels_keep_their_meaning_with_qualifiers() {
         "Total U.S. Stock (all accounts)",
         "Total U.S. Stock (全口座)",
         "Total U.S. Stock（2口座）",
+        "Total U.S. Stock（複数口座）",
+        "Total U.S. Stock（口座1）（口座2）",
+        "Total U.S. Stock（口座1・口座2）",
+        "Total U.S. Stock（口座1・2）",
+        "Total U.S. Stock（口座1～3）",
+        "Total U.S. Stock（口座1）（2）",
+        "Total U.S. Stock（2）（口座）",
+        "Total Return（Bond Fund）・（Stock Fund）",
+        "Total Return（Bond Fund）（NISA）（Stock Fund）",
         "Total U.S. Stock（現金と配当金を含む）",
         "Total U.S. Stock（現金・配当金を含む）",
         "Total U.S. Stock（配当金と現金を含む）",
@@ -271,6 +280,27 @@ fn aggregate_labels_keep_their_meaning_with_qualifiers() {
 }
 
 #[test]
+fn fund_annotations_cannot_list_multiple_assets() {
+    let funds = ["Bond Fund", "Stock Fund", "REIT Fund", "Equities Fund"];
+    for first in funds {
+        for second in funds {
+            for sep in ["/", "・", "、", " ", ""] {
+                let name = format!("Total Return ({first}){sep}({second})");
+                for csv in [
+                    format!("日付,株式,現金,{name}\n2024/1/1,100,200,300"),
+                    format!(
+                        "日付,資産名,評価額\n2024/1/1,株式,100\n2024/1/1,現金,200\n2024/1/1,{name},300"
+                    ),
+                ] {
+                    let p = preview_csv(&csv, &[], &[]).unwrap();
+                    assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn market_cap_weighting_is_not_an_aggregate() {
     for name in [
         "全世界株式（時価総額加重）",
@@ -296,6 +326,9 @@ fn market_cap_weighting_is_not_an_aggregate() {
         "Total Return (Bond Fund)",
         "Total Return (Stock Fund)",
         "Total Return (配当含む)",
+        "Total Return (配当込み)",
+        "Total Return (S&P500・NISA口座)",
+        "Total Stock Market ETF（口座1）",
         "Total Return (配当金を含む)",
         "Total Return (S&P 500) (NISA)",
         "Total Stock Market (VTI)",
