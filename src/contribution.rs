@@ -1,5 +1,9 @@
 use super::*;
 
+record!(ContributionRequest {
+    input: Input,
+    deposit_yen: u64
+});
 #[derive(Debug, Serialize)]
 pub struct Contribution {
     pub deposit_yen: u64,

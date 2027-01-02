@@ -58,12 +58,11 @@ pub fn run(args: &[String]) -> Result<Value> {
             let s: Scenario = serde_json::from_reader(std::io::stdin().lock())?;
             return Ok(json!(s.input.simulate(today(), &s.shocks)?));
         }
-        ["contribute", amount] => {
-            let deposit = amount
-                .parse::<u64>()
-                .context("追加投資額は円単位の正の整数で入力してください")?;
-            let i: Input = serde_json::from_reader(std::io::stdin().lock())?;
-            return Ok(json!(i.contribution(today(), deposit)?));
+        ["contribute"] => {
+            let request: ContributionRequest = serde_json::from_reader(std::io::stdin().lock())?;
+            return Ok(json!(
+                request.input.contribution(today(), request.deposit_yen)?
+            ));
         }
         ["calculate"] => {
             let i: Input = serde_json::from_reader(std::io::stdin().lock())?;
@@ -71,7 +70,7 @@ pub fn run(args: &[String]) -> Result<Value> {
         }
         ["--help"] => {
             return Ok(
-                json!({"commands":["calculate < input","contribute YEN < input","simulate < scenario","show","template","validate < update","import < update","history","replay N","backfill < csv","backfill CONFIRMATION < csv"]}),
+                json!({"commands":["calculate < input","contribute < request","simulate < scenario","show","template","validate < update","import < update","history","replay N","backfill < csv","backfill CONFIRMATION < csv"]}),
             );
         }
         ["backfill"] | ["backfill", _] => {

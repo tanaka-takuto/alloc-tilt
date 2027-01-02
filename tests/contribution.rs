@@ -107,7 +107,7 @@ fn stdin_only_does_not_initialize_history() {
     let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
         .env("HOME", home.path())
-        .args(["contribute", "20"])
+        .arg("contribute")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -116,7 +116,10 @@ fn stdin_only_does_not_initialize_history() {
         .stdin
         .take()
         .unwrap()
-        .write_all(&serde_json::to_vec(&flat(10, 40, 30)).unwrap())
+        .write_all(
+            &serde_json::to_vec(&serde_json::json!({"input":flat(10,40,30),"deposit_yen":20}))
+                .unwrap(),
+        )
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
