@@ -1599,6 +1599,8 @@ impl Render for Dashboard {
                     "配分のみ"
                 } else if latest.version < 4 {
                     "旧方式"
+                } else if latest.input.minimum_error().is_some() {
+                    "配分不可"
                 } else if latest.report.is_none() {
                     "評価額のみ"
                 } else {
@@ -1808,6 +1810,10 @@ impl Render for Dashboard {
                         .child(nav)
                         .child(div().text_color(rgb(0x994114)).child(
                         "旧形式の円丸めで上限を超えています。当時の売買額は使わないでください。",
+                    ));
+                } else if s.report.is_some() && s.uses_old_roots() {
+                    nav = stack().child(nav).child(muted(
+                        "旧形式の計算結果です。現在の計算とは端数の配分が異なる場合があります。",
                     ));
                 }
                 (

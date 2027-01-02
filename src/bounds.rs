@@ -56,10 +56,11 @@ pub(super) fn allocate(
     rows: &mut [Row],
     total: u64,
     shocks: &[Shock],
+    exact_ties: bool,
 ) -> Result<(Vec<BigUint>, Vec<u64>, Option<Rebalance>)> {
     let mut precision = BigUint::from(10u64).pow(80);
     loop {
-        let raw = weighted::raw_weights_at(input, rows, shocks, &precision)?;
+        let raw = weighted::raw_weights_at(input, rows, shocks, &precision, exact_ties)?;
         let result = allocate_at(&input.plan, rows, total, &raw.values);
         if raw.count == 0 {
             return Ok((result.weights, result.yen, result.decision));

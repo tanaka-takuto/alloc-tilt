@@ -271,7 +271,7 @@ pub(super) struct RawWeights {
     pub count: usize,
 }
 pub(super) fn raw_weights(input: &Input, rows: &mut [Row], shocks: &[Shock]) -> Result<RawWeights> {
-    raw_weights_at(input, rows, shocks, &BigUint::from(10u64).pow(80))
+    raw_weights_at(input, rows, shocks, &BigUint::from(10u64).pow(80), false)
 }
 
 pub(super) fn raw_weights_at(
@@ -279,10 +279,10 @@ pub(super) fn raw_weights_at(
     rows: &mut [Row],
     shocks: &[Shock],
     scale: &BigUint,
+    exact_ties: bool,
 ) -> Result<RawWeights> {
     let mut weights = Vec::new();
     let mut roots = Vec::new();
-    let tolerance = input.plan.has_tolerance();
     let mut families = vec![None; rows.len()];
     let bases = input.plan.base_weights(rows.iter().map(|r| r.value).sum());
     for (index, ((asset, row), base)) in input.plan.assets.iter().zip(rows).zip(bases).enumerate() {
@@ -312,7 +312,7 @@ pub(super) fn raw_weights_at(
             Sensitivity::One => multiplier,
             Sensitivity::Two => &multiplier * &multiplier,
             Sensitivity::Half | Sensitivity::OneHalf => {
-                let root = if tolerance {
+                let root = if exact_ties {
                     shared_root(&multiplier, &mut roots, scale, &mut families[index])
                 } else {
                     // Keep the original rounding for historical snapshots.

@@ -23,8 +23,12 @@ record!(Entry {
     checksum: String
 });
 impl Snapshot {
-    // Replay always returns the original report. Only current recommendations
-    // need recalculation when a format-4 target exceeded a whole-yen cap.
+    pub fn stale(&self, day: Date) -> bool {
+        // A saved proposal can be blocked by whole-yen limits even when
+        // all of its dates are still current.
+        self.report.is_some() && self.input.unavailable_with_bounds(day, false).is_some()
+    }
+    // Replay always returns the original report.
     pub fn exceeds_yen_cap(&self) -> bool {
         self.version == 4
             && self.report.as_ref().is_some_and(|report| {
@@ -43,7 +47,7 @@ impl Snapshot {
             .report
             .as_ref()
             .ok_or("保存時に売買額を算出できませんでした")?;
-        if self.exceeds_yen_cap() {
+        if self.exceeds_yen_cap() || self.uses_old_roots() {
             return self
                 .input
                 .calculate(day)
@@ -51,6 +55,9 @@ impl Snapshot {
                 .map_err(|e| e.to_string());
         }
         Ok(std::borrow::Cow::Borrowed(report))
+    }
+    pub fn uses_old_roots(&self) -> bool {
+        matches!(self.version, 4..=6) && self.input.plan.has_fractional_power()
     }
 }
 record!(Update {
@@ -224,7 +231,7 @@ impl Directory {
             let s = &entry.snapshot;
             ensure!(
                 (s.version == s.input.plan.version()
-                    || (s.version == 4 && s.input.plan.version() == 8))
+                    || s.version == s.input.plan.original_version())
                     && s.revision == revision
                     && s.previous == history.last().map_or("", |h| &h.checksum)
                     && digest(s)? == entry.checksum
@@ -647,6 +654,66 @@ mod publication {
 }
 
 #[cfg(test)]
+#[test]
+fn historical_root_rounding_is_confined_to_replay() {
+    for version in 4..=6 {
+        let home = tempfile::tempdir().unwrap();
+        let store = Directory(
+            home.path().canonicalize().unwrap(),
+            File::open(home.path()).unwrap(),
+        );
+        let mut input = weighted_sample();
+        input.data.cash = 0;
+        for (a, base) in input.plan.assets.iter_mut().zip([0, 3000, 7000]) {
+            a.base_bp = base;
+        }
+        input.plan.assets[1].sensitivity = Sensitivity::Half;
+        if version == 5 {
+            input.plan.assets[1].minimum_yen = 1;
+        } else if version == 6 {
+            input.plan.schedule = Some(Schedule {
+                first_yen: 0,
+                points: vec![],
+            });
+        }
+        for (p, (value, nav, peak)) in input.data.positions.iter_mut().zip([(1, 9, 49), (2, 1, 1)])
+        {
+            p.value = value;
+            let q = p.quote.as_mut().unwrap();
+            q.nav = nav;
+            q.peak.as_mut().unwrap().nav = peak;
+        }
+        let day = today();
+        let snapshot = Snapshot {
+            version,
+            revision: 1,
+            previous: String::new(),
+            as_of: day.to_string(),
+            saved_at: OffsetDateTime::now_utc().unix_timestamp(),
+            report: input.evaluate_version(day, &[], version).unwrap(),
+            input: input.clone(),
+        };
+        assert_eq!(snapshot.report.as_ref().unwrap().rows[1].target, 1);
+        let original = Entry {
+            checksum: digest(&snapshot).unwrap(),
+            snapshot,
+        };
+        std::fs::write(
+            home.path().join("000000000001.json"),
+            serde_json::to_vec(&original).unwrap(),
+        )
+        .unwrap();
+        let next = store.save(Some(&original), input).unwrap();
+        assert_eq!(next.snapshot.version, 8);
+        assert_eq!(next.snapshot.report.as_ref().unwrap().rows[1].target, 2);
+        assert_eq!(
+            *original.snapshot.current_report(day).unwrap(),
+            *next.snapshot.report.as_ref().unwrap()
+        );
+        assert_eq!(store.load().unwrap(), [original, next]);
+    }
+}
+
 #[test]
 fn capped_v4_replays_original_yen_but_recommends_whole_yen_limits() {
     let home = tempfile::tempdir().unwrap();

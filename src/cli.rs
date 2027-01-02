@@ -142,10 +142,11 @@ pub fn run(args: &[String]) -> Result<Value> {
     );
     match args.as_slice() {
         ["show"] => {
-            let current = s.current_report(today());
+            let day = today();
+            let current = s.current_report(day);
             let report = current.as_deref().ok();
             let reason = current.as_ref().err();
-            let mut result = json!({"revision":s.revision,"input":s.input.current(),"stale":s.report.is_some() && reason.is_some(),"allocation_only":s.input.data.missing(),"reason":reason,"total":s.input.total(),"balances":balances(&s.input),"report":report});
+            let mut result = json!({"revision":s.revision,"input":s.input.current(),"stale":reason.is_some() && s.stale(day),"allocation_only":s.input.data.missing(),"reason":reason,"total":s.input.total(),"balances":balances(&s.input),"report":report});
             include_strategy(&mut result, &s.input);
             if let Some(r) = report {
                 let mut buys = 0;

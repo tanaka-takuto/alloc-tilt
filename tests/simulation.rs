@@ -209,6 +209,14 @@ fn zero_shocks_keep_the_same_yen_rounding_and_totals() {
         q.nav = nav;
         q.peak.as_mut().unwrap().nav = peak;
     }
+    for limit in [FULL, 9000] {
+        tie.plan.assets[1].cap_bp = limit;
+        let mut band = tie.clone();
+        band.plan.assets[0].tolerance_bp = Some(0);
+        // 30% × sqrt(49/9) = 70%. Give the tied yen to the first asset.
+        assert_eq!(band.calculate(today()).unwrap().rows[1].target, 2);
+        assert_eq!(tie.calculate(today()).unwrap().rows[1].target, 2);
+    }
     for i in [cap, tie] {
         let expected = i.calculate(today()).unwrap();
         let s = i.simulate(today(), &[shock("海の株式", 0)]).unwrap();

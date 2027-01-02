@@ -268,7 +268,22 @@ fn distribute(total: u64, weights: &[u64]) -> Vec<u64> {
     result
 }
 impl Plan {
+    fn has_fractional_power(&self) -> bool {
+        self.assets
+            .iter()
+            .any(|a| matches!(a.sensitivity, Sensitivity::Half | Sensitivity::OneHalf))
+    }
     pub fn version(&self) -> u32 {
+        let original = self.original_version();
+        if (4..=6).contains(&original)
+            && ((original == 4 && self.needs_bounds()) || self.has_fractional_power())
+        {
+            8
+        } else {
+            original
+        }
+    }
+    fn original_version(&self) -> u32 {
         if self.has_tolerance() {
             7
         } else if self.schedule.is_some() {
@@ -276,7 +291,7 @@ impl Plan {
         } else if self.has_minimum() {
             5
         } else if self.strategy == Strategy::Weighted {
-            if self.needs_bounds() { 8 } else { 4 }
+            4
         } else if self.assets.iter().any(|a| !a.sensitivity.standard()) {
             3
         } else {
@@ -332,7 +347,7 @@ impl Input {
     ) -> Result<Option<Report>> {
         let Self { plan, data } = self;
         // Format 4 capped ratios before rounding, but did not cap whole yen.
-        let bounds = version != 4 && plan.needs_bounds();
+        let bounds = matches!(version, 5..=8);
         let weighted = plan.strategy == Strategy::Weighted;
         let allocation_only = weighted && data.missing() && plan.products.is_empty();
         if !allocation_only {
@@ -557,7 +572,7 @@ impl Input {
         let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
             let (weights, targets) = if bounds {
                 let (weights, targets, decision) =
-                    bounds::allocate(self, &mut rows, total, shocks)?;
+                    bounds::allocate(self, &mut rows, total, shocks, version >= 7)?;
                 rebalance = decision;
                 (weights, targets)
             } else {
