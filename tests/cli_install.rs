@@ -63,6 +63,28 @@ fn isolated_settings() {
             assert!(plan.apply(false).is_err());
             assert!(plan.apply(true).is_err());
         }
+        action if action.starts_with("save-") => {
+            assert_eq!(plan.managed(), action.ends_with("repair"));
+            assert!(!plan.configured());
+            plan.change(false, |dest, after| {
+                if after != action.contains("after") {
+                    return;
+                }
+                let save = root.join("editor-save");
+                fs::write(&save, "export USER_SETTING=kept\n").unwrap();
+                if action.contains("link") {
+                    symlink("editor-save", root.join("save-link")).unwrap();
+                    fs::rename(root.join("save-link"), dest).unwrap();
+                } else {
+                    fs::rename(save, dest).unwrap();
+                }
+            })
+            .unwrap_err();
+            assert_eq!(
+                fs::read(root.join(plan.name)).unwrap(),
+                b"export USER_SETTING=kept\n"
+            );
+        }
         "race" => {
             fs::write(root.join(".zshrc"), "# simultaneous edit").unwrap();
             assert!(plan.apply(false).is_err());
@@ -118,6 +140,22 @@ fn settings(home: &Path, action: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn atomic_save_during_install_or_repair_remains_active() {
+    for timing in ["before", "after", "before-link", "after-link"] {
+        let temp = fixture();
+        let original = home(temp.path());
+        settings(&original, &format!("save-{timing}-install"));
+        assert_eq!(shell(&original, "print -r -- $USER_SETTING"), "kept\n");
+        fs::remove_file(original.join(".zshrc")).unwrap();
+        settings(&original, "install");
+        let moved = original.with_file_name("Moved User");
+        fs::rename(original, &moved).unwrap();
+        settings(&moved, &format!("save-{timing}-repair"));
+        assert_eq!(shell(&moved, "print -r -- $USER_SETTING"), "kept\n");
+    }
 }
 
 #[test]

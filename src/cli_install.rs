@@ -6,7 +6,7 @@ use std::{
     env,
     fs::{self, File},
     io::{ErrorKind, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -52,7 +52,7 @@ fn stamp(file: &File, name: &str, bytes: &[u8]) -> Result<Vec<u8>> {
         .to_vec())
 }
 
-fn read_profile(path: &Path, name: &'static str) -> Result<(Vec<u8>, Option<Owned>)> {
+fn open_profile(path: &Path) -> Result<File> {
     let file = File::from(unix::open(
         path,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -63,6 +63,12 @@ fn read_profile(path: &Path, name: &'static str) -> Result<(Vec<u8>, Option<Owne
         meta.is_file() && meta.nlink() == 1 && meta.len() <= LIMIT,
         "通常の設定ファイルではありません"
     );
+    Ok(file)
+}
+
+fn read_profile(path: &Path, name: &'static str) -> Result<(Vec<u8>, Option<Owned>)> {
+    let file = open_profile(path)?;
+    let meta = file.metadata()?;
     let mut bytes = Vec::new();
     (&file).take(LIMIT + 1).read_to_end(&mut bytes)?;
     ensure!(
@@ -269,10 +275,15 @@ impl Plan {
     }
 
     pub fn apply(&self, remove: bool) -> Result<Option<PathBuf>> {
-        self.change(&Environment::current()?, remove)
+        self.change(remove, |_, _| {})
     }
 
-    fn change(&self, env: &Environment, remove: bool) -> Result<Option<PathBuf>> {
+    pub(super) fn change(
+        &self,
+        remove: bool,
+        on_publish: impl Fn(&Path, bool),
+    ) -> Result<Option<PathBuf>> {
+        let env = Environment::current()?;
         let home = File::open(&self.home)?;
         home.try_lock()?;
         ensure!(
@@ -298,12 +309,15 @@ impl Plan {
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(&self.home)?
             .keep();
-        let result = self.publish(&stage, remove).with_context(|| {
-            format!(
-                "変更を完了できません。退避先を確認してください。{}",
-                stage.display()
-            )
-        })?;
+        let result = self
+            .publish(&home, &stage, remove, on_publish)
+            .with_context(|| {
+                format!(
+                    "変更を完了できません。~/{} と作業先を確認してください。{}",
+                    self.name,
+                    stage.display()
+                )
+            })?;
         if result.is_none() {
             fs::remove_dir(&stage)?;
         }
@@ -314,37 +328,39 @@ impl Plan {
             } else {
                 after.configured() && after.problem.is_none()
             },
-            "変更後の状態を確認できません。作業先は {} です",
-            stage.display()
+            "変更後の状態を確認できません。~/{} を確認してください。{}",
+            self.name,
+            result.as_ref().map_or_else(String::new, |p| format!(
+                "元の設定の退避先は {} です",
+                p.display()
+            ))
         );
         Ok(result)
     }
 
-    fn publish(&self, stage: &Path, remove: bool) -> Result<Option<PathBuf>> {
+    fn publish(
+        &self,
+        home: &File,
+        stage: &Path,
+        remove: bool,
+        on_publish: impl Fn(&Path, bool),
+    ) -> Result<Option<PathBuf>> {
         let dest = self.home.join(self.name);
         let old = stage.join("previous");
-        let next = stage.join("next");
         let move_exclusive = |from: &Path, to: &Path| {
             unix::renameat_with(unix::CWD, from, unix::CWD, to, RenameFlags::NOREPLACE)
         };
         let prepared = if remove {
             None
         } else {
-            let mut file = File::options()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&next)?;
+            // Publish from an anonymous descriptor, never a replaceable name.
+            let mut file = tempfile::tempfile_in(stage)?;
             let bytes = script(&self.directory);
             file.write_all(&bytes)?;
             let tag = stamp(&file, self.name, &bytes)?;
             unix::fsetxattr(&file, ATTRIBUTE, &tag, XattrFlags::CREATE)?;
             file.sync_all()?;
-            Some(Owned {
-                name: self.name,
-                contents: bytes,
-                stamp: tag,
-            })
+            Some((file, bytes, tag))
         };
         if self.managed() {
             move_exclusive(&dest, &old)?;
@@ -356,16 +372,10 @@ impl Plan {
                     "元の設定が差し替えられました"
                 );
             }
-            if let Some(expected) = prepared {
-                let matches = |path: &Path| {
-                    read_profile(path, self.name).is_ok_and(|(_, r)| r.as_ref() == Some(&expected))
-                };
-                ensure!(matches(&next), "作成中に設定が変更されました");
-                move_exclusive(&next, &dest)?;
-                if !matches(&dest) {
-                    move_exclusive(&dest, &stage.join("unexpected"))?;
-                    anyhow::bail!("作成中に設定が変更されました");
-                }
+            if let Some((source, _, _)) = &prepared {
+                on_publish(&dest, false);
+                unix::fclonefileat(source,home,self.name,unix::CloneFlags::empty())
+                    .context("設定を新規作成できません。ファイルの競合または APFS の対応状況を確認してください")?;
             }
             Ok(())
         })();
@@ -375,6 +385,35 @@ impl Plan {
                     .with_context(|| format!("元の設定を {} に保管しました", old.display()))?;
             }
             return Err(error);
+        }
+        // Once published, an editor can save a replacement at any time.
+        // Neither move the destination nor restore over the editor's save.
+        if let Some((_source, contents, tag)) = prepared {
+            on_publish(&dest, true);
+            // A clone inherits the source tag but has a new inode. Verify
+            // the inherited tag, then bind ownership to the open clone.
+            let clone = open_profile(&dest)?;
+            let mut inherited = [0; 32];
+            let mut actual = Vec::new();
+            (&clone).take(LIMIT + 1).read_to_end(&mut actual)?;
+            ensure!(
+                actual == contents
+                    && unix::fgetxattr(&clone, ATTRIBUTE, &mut inherited[..]).ok()
+                        == Some(inherited.len())
+                    && tag == inherited,
+                "作成後に設定が変更されました。現在のファイルを残しました"
+            );
+            let stamp = stamp(&clone, self.name, &contents)?;
+            unix::fsetxattr(&clone, ATTRIBUTE, &stamp, XattrFlags::REPLACE)?;
+            let expected = Owned {
+                name: self.name,
+                contents,
+                stamp,
+            };
+            ensure!(
+                read_profile(&dest, self.name)?.1 == Some(expected),
+                "作成後に設定が変更されました。現在のファイルを残しました"
+            );
         }
         Ok(self.managed().then_some(old))
     }
