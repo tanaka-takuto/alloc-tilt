@@ -52,6 +52,8 @@ impl Manual {
 }
 pub(super) struct Review {
     csv: String,
+    path: Option<std::path::PathBuf>,
+    field: Option<usize>,
     plan: Backfill,
     page: usize,
 }
@@ -154,13 +156,21 @@ impl Dashboard {
         )
     }
     fn prepare(&mut self, csv: String) -> Result<()> {
+        self.prepare_choices(csv, None, &[])
+    }
+    fn prepare_choices(
+        &mut self,
+        csv: String,
+        path: Option<std::path::PathBuf>,
+        choices: &[FieldChoice],
+    ) -> Result<()> {
         let store = self.current_store()?;
         let (entries, batches) = store.records()?;
         anyhow::ensure!(
             entries == self.history && batches == self.state.batches,
             "履歴が変わりました。「履歴」を開き直して再確認してください"
         );
-        let mut plan = store.preview_backfill(&csv)?;
+        let mut plan = store.preview_with_choices(&csv, choices)?;
         if self.state.manual.is_some() {
             plan.columns.clear();
             for e in &mut plan.errors {
@@ -171,10 +181,20 @@ impl Dashboard {
                 }
             }
         }
-        self.state.review = Some(Review { csv, plan, page: 0 });
+        let field = plan.review.iter().position(|f| f.action.is_none());
+        self.state.review = Some(Review {
+            csv,
+            path,
+            field,
+            plan,
+            page: 0,
+        });
         Ok(())
     }
     fn read_csv(&mut self, path: &std::path::Path) -> Result<()> {
+        self.prepare_choices(Self::load_csv(path)?, Some(path.to_owned()), &[])
+    }
+    fn load_csv(path: &std::path::Path) -> Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         let f = std::fs::File::options()
             .read(true)
@@ -185,9 +205,90 @@ impl Dashboard {
         f.take(4 * 1024 * 1024 + 1)
             .read_to_string(&mut csv)
             .context("UTF-8 の CSV を選んでください")?;
-        self.prepare(csv)
+        Ok(csv)
+    }
+    fn choose_field(&self, r: &Review, index: usize, cx: &mut Context<Self>) -> Div {
+        let item = &r.plan.review[index];
+        let count = r.plan.review.len();
+        let pending = r.plan.review.iter().filter(|f| f.action.is_none()).count();
+        let manual = usize::from(self.state.manual.is_some());
+        let position = item.column.map_or_else(
+            || format!("{}行目", item.values[0].row - manual),
+            |c| format!("{c}列目（全{}日分）", item.values.len()),
+        );
+        let status = match item.action {
+            None => "未選択",
+            Some(FieldAction::Include) => "明細として取り込む",
+            Some(FieldAction::Exclude) => "集計として除外",
+        };
+        let mut nav = line().gap_2().child(button("← 戻る", cx, |s, _| {
+            s.state.review = None;
+            Ok(())
+        }));
+        for (label, target) in [
+            ("前の欄", index.checked_sub(1)),
+            ("次の欄", (index + 1 < count).then_some(index + 1)),
+        ] {
+            if let Some(target) = target {
+                nav = nav.child(button(label, cx, move |s, _| {
+                    if let Some(r) = s.state.review.as_mut() {
+                        r.field = Some(target);
+                        r.page = 0;
+                    }
+                    Ok(())
+                }));
+            }
+        }
+        let mut view = card()
+            .child(title(format!(
+                "集計か明細かを確認　{} / {count}",
+                index + 1
+            )))
+            .child(nav)
+            .child(muted(
+                "合計や小計は除外してください。明細と一緒に取り込むと二重に加算されます。",
+            ))
+            .child(format!("{position}　{}", item.asset));
+        if let Some(product) = &item.product {
+            view = view.child(format!("商品名　{product}"));
+        }
+        view = view.child(format!("選択　{status}　　残り{pending}件"));
+        let mut actions = line().gap_1().flex_wrap();
+        for (label, action) in [
+            ("集計として除外", FieldAction::Exclude),
+            ("明細として取り込む", FieldAction::Include),
+        ] {
+            actions = actions.child(button(label, cx, move |s, _| {
+                let r = s.state.review.as_mut().context("再確認してください")?;
+                r.plan.confirmation = None;
+                r.plan.review[index].action = Some(action);
+                Ok(())
+            }));
+        }
+        view = view.child(actions);
+        for v in item.values.iter().skip(r.page * 10).take(10) {
+            view = view.child(
+                line()
+                    .justify_between()
+                    .child(format!("{}行目　{}", v.row - manual, v.date))
+                    .child(v.yen.map(money).unwrap_or_else(|| "未入力".into())),
+            );
+        }
+        if item.values.len() > 10 {
+            view = view.child(pager(r.page, item.values.len(), cx, true));
+        }
+        if pending == 0 {
+            view = view.child(button("日別合計を確認", cx, |s, _| {
+                let r = s.state.review.as_ref().context("再確認してください")?;
+                s.prepare_choices(r.csv.clone(), r.path.clone(), &r.plan.choices())
+            }));
+        }
+        view
     }
     fn review(&self, r: &Review, cx: &mut Context<Self>) -> Div {
+        if let Some(index) = r.field {
+            return self.choose_field(r, index, cx);
+        }
         let mut view = card()
             .child(title(format!("過去の評価額　{}日分", r.plan.days.len())))
             .child(muted(
@@ -197,6 +298,27 @@ impl Dashboard {
                 s.state.review = None;
                 Ok(())
             })));
+        if !r.plan.review.is_empty() {
+            let n = r
+                .plan
+                .review
+                .iter()
+                .filter(|f| f.action == Some(FieldAction::Exclude))
+                .count();
+            view = view
+                .child(format!(
+                    "選択後の合計　集計として除外 {n}件　明細として取り込み {}件",
+                    r.plan.review.len() - n
+                ))
+                .child(button("選択を見直す", cx, |s, _| {
+                    if let Some(r) = s.state.review.as_mut() {
+                        r.field = Some(0);
+                        r.page = 0;
+                        r.plan.confirmation = None;
+                    }
+                    Ok(())
+                }));
+        }
         for col in &r.plan.columns {
             view = view.child(muted(col.clone()));
         }
@@ -216,12 +338,24 @@ impl Dashboard {
         if r.plan.confirmation.is_some() {
             view = view.child(line().child(button("✓ 全件を追加", cx, |s, cx| {
                 let r = s.state.review.take().context("再確認してください")?;
-                let n = s.current_store()?.backfill(
+                if let Some(path) = &r.path {
+                    anyhow::ensure!(
+                        Self::load_csv(path)? == r.csv,
+                        "CSVが変更されました。ファイルを選び直してください"
+                    );
+                } else if let Some(m) = &s.state.manual {
+                    anyhow::ensure!(
+                        m.csv(cx)? == r.csv,
+                        "入力が変更されました。再確認してください"
+                    );
+                }
+                let n = s.current_store()?.backfill_with_choices(
                     &r.csv,
                     r.plan
                         .confirmation
                         .as_deref()
                         .context("入力を確認してください")?,
+                    &r.plan.choices(),
                 )?;
                 s.state.manual = None;
                 s.navigate(4, cx);
@@ -233,7 +367,10 @@ impl Dashboard {
     }
     pub(super) fn history_view(&self, cx: &mut Context<Self>) -> (i32, Div) {
         if let Some(r) = &self.state.review {
-            return (12 + r.page as i32, self.review(r, cx));
+            let key = r
+                .field
+                .map_or(12 + r.page, |n| 2_000_000 + n * 10_001 + r.page);
+            return (key as i32, self.review(r, cx));
         }
         if let Some(m) = &self.state.manual {
             let mut panel = card()
@@ -478,4 +615,37 @@ fn isolated_gui(cx: &mut gpui::TestAppContext) {
     view.read_with(cx, |s, _| {
         assert_eq!(s.timeline()[1].total, Some(5));
     });
+    let csv = "日付,株,Total Return,Total U.S. Stock（株・投信）\n2000/2/2,100,200,300";
+    std::fs::write(&path, csv).unwrap();
+    view.update(cx, |s, cx| {
+        s.read_csv(&path).unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("✓ 全件を追加").is_none());
+    click(cx, "明細として取り込む");
+    assert!(cx.debug_bounds("日別合計を確認").is_none());
+    click(cx, "次の欄");
+    click(cx, "集計として除外");
+    click(cx, "日別合計を確認");
+    view.read_with(cx, |s, _| {
+        let plan = &s.state.review.as_ref().unwrap().plan;
+        assert_eq!(plan.days[0].total(), Some(300));
+        assert!(plan.confirmation.is_some());
+    });
+    click(cx, "選択を見直す");
+    click(cx, "集計として除外");
+    view.read_with(cx, |s, _| {
+        assert!(s.state.review.as_ref().unwrap().plan.confirmation.is_none());
+    });
+    click(cx, "日別合計を確認");
+    view.read_with(cx, |s, _| {
+        assert_eq!(
+            s.state.review.as_ref().unwrap().plan.days[0].total(),
+            Some(100)
+        );
+    });
+    std::fs::write(&path, csv.replace("100", "101")).unwrap();
+    click(cx, "✓ 全件を追加");
+    assert_eq!(Store::open().unwrap().records().unwrap().1.len(), 2);
 }

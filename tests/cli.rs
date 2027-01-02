@@ -13,6 +13,10 @@ fn seed(home: &tempfile::TempDir) -> serde_json::Value {
         report: Some(input.calculate(today()).unwrap()),
         input,
     };
+    write_snapshot(home, snapshot)
+}
+
+fn write_snapshot(home: &tempfile::TempDir, snapshot: Snapshot) -> serde_json::Value {
     let checksum = format!(
         "{:02x?}",
         Sha256::digest(serde_json::to_vec(&snapshot).unwrap()).as_slice()
@@ -31,6 +35,61 @@ use std::{
     io::Write,
     process::{Command, Stdio},
 };
+#[test]
+fn show_corrects_v4_rounding_without_rewriting_replay() {
+    for feasible in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let mut input = weighted_sample();
+        input.data.cash = 1;
+        for p in &mut input.data.positions {
+            p.value = 3;
+            let q = p.quote.as_mut().unwrap();
+            q.peak.as_mut().unwrap().nav = q.nav;
+        }
+        // The unrounded weight equals the cap, so format 4 rounded as if uncapped.
+        let report = input.calculate(today()).unwrap();
+        assert_eq!(report.rows[1].target, 4);
+        input.plan.assets[1].cap_bp = 5000;
+        if !feasible {
+            input.plan.assets[0].cap_bp = 2000;
+            input.plan.assets[2].cap_bp = 3000;
+        }
+        let original = write_snapshot(
+            &home,
+            Snapshot {
+                version: 4,
+                revision: 1,
+                previous: String::new(),
+                as_of: today().to_string(),
+                saved_at: 0,
+                input,
+                report: Some(report),
+            },
+        );
+        let run = |args: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+                .env("HOME", home.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        };
+        let show = run(&["show"]);
+        assert_eq!(show["stale"], false);
+        if feasible {
+            assert_eq!(show["report"]["rows"][1]["target"], 3);
+            assert_eq!(show["rebalance"]["rows"][1]["yen"], 0);
+            assert_eq!(show["entry"], original);
+        } else {
+            assert!(show["report"].is_null());
+            assert!(show.get("entry").is_none());
+            assert!(show["reason"].as_str().unwrap().contains("1円分不足"));
+        }
+        assert_eq!(run(&["replay", "1"]), original);
+    }
+}
+
 #[test]
 fn read_only_legacy_queries() {
     use std::os::unix::fs::PermissionsExt;

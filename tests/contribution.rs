@@ -166,7 +166,7 @@ fn distinguishes_unset_and_rounded_at_deposit() {
 }
 
 #[test]
-fn preserves_half_power_rounding_without_tolerance() {
+fn half_power_tie_follows_registration_order_without_tolerance() {
     let mut i = flat(0, 4, 4);
     for (a, base) in i.plan.assets.iter_mut().zip([0, 4500, 5500]) {
         a.base_bp = base;
@@ -178,7 +178,9 @@ fn preserves_half_power_rounding_without_tolerance() {
     let c = i.contribution(today(), 1).unwrap();
     i.data.cash = 1;
     let normal = i.calculate(today()).unwrap();
-    assert_eq!(c.rows[2].added_yen, 1);
+    // 45% × sqrt(121/81) = 55%. Both targets are 4.5 yen.
+    assert_eq!(c.rows[1].added_yen, 1);
+    assert_eq!(c.rows[2].added_yen, 0);
     for (row, expected) in c.rows.iter().zip(normal.rows) {
         assert_eq!(row.target_yen, expected.target);
     }

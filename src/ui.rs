@@ -1552,9 +1552,8 @@ impl Dashboard {
         }
         cx.notify()
     }
-    fn overview(&self, cx: &mut Context<Self>) -> Div {
+    fn overview(&self, r: &Report, cx: &mut Context<Self>) -> Div {
         let s = &self.history.last().unwrap().snapshot;
-        let r = s.report.as_ref().unwrap();
         let sum = |sign| {
             r.rows
                 .iter()
@@ -1563,13 +1562,6 @@ impl Dashboard {
                 .sum()
         };
         let mut view = stack();
-        if s.input.calculate(today()).is_err() {
-            view = view.child(
-                div()
-                    .text_color(rgb(0xa23d24))
-                    .child("古い記録です。売買の判断前にデータを更新してください。"),
-            );
-        }
         let compact = self.state.viewport.is_some_and(|v| v.width < px(900.));
         let metric = |label: &'static str, value| {
             stack()
@@ -1894,6 +1886,13 @@ impl Render for Dashboard {
         {
             nav = stack().gap_1().child(nav).child(c.status(window, cx));
         }
+        let current = if matches!(self.page, Page::Start | Page::Rebalance) {
+            self.history
+                .last()
+                .and_then(|e| e.snapshot.current_report(today()).ok())
+        } else {
+            None
+        };
         let (key, body) = match &self.page {
             _ if self.state.read_failed => (
                 9,
@@ -1920,16 +1919,14 @@ impl Render for Dashboard {
                     contribution::view(&s.input, self.state.deposit.as_ref().unwrap(), cx),
                 )
             }
-            Page::Start | Page::Rebalance
-                if self.history.last().is_some_and(|e| {
-                    e.snapshot.report.is_none() || e.snapshot.input.unavailable(today()).is_some()
-                }) =>
-            {
+            Page::Start | Page::Rebalance if !self.history.is_empty() && current.is_none() => {
                 let latest = &self.history.last().unwrap().snapshot;
                 let status = if latest.input.data.missing() {
                     "配分のみ"
                 } else if latest.version < 4 {
                     "旧方式"
+                } else if latest.input.minimum_error().is_some() {
+                    "配分不可"
                 } else if latest.report.is_none() {
                     "評価額のみ"
                 } else {
@@ -1968,7 +1965,7 @@ impl Render for Dashboard {
                     8,
                     stack().child(contribution::open(cx)).child(detail(
                         &s.input,
-                        s.report.as_ref().unwrap(),
+                        current.as_deref().unwrap(),
                         narrow,
                         prior(&self.history, s.revision),
                     )),
@@ -1978,7 +1975,7 @@ impl Render for Dashboard {
                 if !dirty {
                     nav = nav.child(button("再読み込み", cx, |s, cx| s.reload(cx)));
                 }
-                (0, self.overview(cx))
+                (0, self.overview(current.as_deref().unwrap(), cx))
             }
             Page::Unavailable => {
                 let panel=card().child(title("履歴を読み込めません"))
@@ -2152,6 +2149,17 @@ impl Render for Dashboard {
                         Ok(())
                     }))
                     .child(format!("{}　記録 #{}", s.as_of, s.revision));
+                if s.exceeds_yen_cap() {
+                    nav = stack()
+                        .child(nav)
+                        .child(div().text_color(rgb(0x994114)).child(
+                        "旧形式の円丸めで上限を超えています。当時の売買額は使わないでください。",
+                    ));
+                } else if s.report.is_some() && s.uses_old_roots() {
+                    nav = stack().child(nav).child(muted(
+                        "旧形式の計算結果です。現在の計算とは端数の配分が異なる場合があります。",
+                    ));
+                }
                 (
                     3,
                     s.report

@@ -13,7 +13,10 @@ impl Plan {
         self.assets.iter().any(|a| a.tolerance_bp.is_some())
     }
     pub(super) fn needs_bounds(&self) -> bool {
-        self.has_minimum() || self.schedule.is_some() || self.has_tolerance()
+        self.has_minimum()
+            || self.schedule.is_some()
+            || self.has_tolerance()
+            || (self.strategy == Strategy::Weighted && self.assets.iter().any(|a| a.cap_bp < FULL))
     }
 }
 

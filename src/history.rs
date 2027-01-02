@@ -22,6 +22,65 @@ record!(Entry {
     snapshot: Snapshot,
     checksum: String
 });
+impl Snapshot {
+    fn matches_calculation(&self) -> Result<bool> {
+        let day = parse(&self.as_of)?;
+        let plan = &self.input.plan;
+        let current = plan.version();
+        if self.version == 8 && current == 9 {
+            // Two development builds wrote format 8. The first used the
+            // historical root only for capped fixed allocations. The second
+            // used the exact tie rule for all fractional powers.
+            if plan.original_version() == 4
+                && plan.needs_bounds()
+                && self.input.evaluate_version(day, &[], 8)? == self.report
+            {
+                return Ok(true);
+            }
+            return Ok(self.input.evaluate_version(day, &[], 9)? == self.report);
+        }
+        Ok(
+            (self.version == current || self.version == plan.original_version())
+                && self.input.evaluate_version(day, &[], self.version)? == self.report,
+        )
+    }
+    pub fn stale(&self, day: Date) -> bool {
+        // A saved proposal can be blocked by whole-yen limits even when
+        // all of its dates are still current.
+        self.report.is_some() && self.input.unavailable_with_bounds(day, false).is_some()
+    }
+    // Replay always returns the original report.
+    pub fn exceeds_yen_cap(&self) -> bool {
+        self.version == 4
+            && self.report.as_ref().is_some_and(|report| {
+                report
+                    .rows
+                    .iter()
+                    .zip(&self.input.plan.assets)
+                    .any(|(row, asset)| row.target > asset.ceiling(report.total))
+            })
+    }
+    pub fn current_report(&self, day: Date) -> Result<std::borrow::Cow<'_, Report>, String> {
+        if let Some(reason) = self.input.unavailable(day) {
+            return Err(reason);
+        }
+        let report = self
+            .report
+            .as_ref()
+            .ok_or("保存時に売買額を算出できませんでした")?;
+        if self.exceeds_yen_cap() || self.uses_old_roots() {
+            return self
+                .input
+                .calculate(day)
+                .map(std::borrow::Cow::Owned)
+                .map_err(|e| e.to_string());
+        }
+        Ok(std::borrow::Cow::Borrowed(report))
+    }
+    pub fn uses_old_roots(&self) -> bool {
+        matches!(self.version, 4..=6 | 8) && self.input.plan.has_fractional_power()
+    }
+}
 record!(Update {
     demo: bool,
     checksum: String,
@@ -192,16 +251,20 @@ impl Directory {
                 .with_context(|| format!("履歴 {revision} を読み込めません"))?;
             let s = &entry.snapshot;
             ensure!(
-                s.version == s.input.plan.version()
-                    && s.revision == revision
+                s.revision == revision
                     && s.previous == history.last().map_or("", |h| &h.checksum)
                     && digest(s)? == entry.checksum
-                    && s.input.evaluate(parse(&s.as_of)?)? == s.report,
+                    && s.matches_calculation()?,
                 "履歴 {revision} の整合性を確認できません"
             );
             if s.input.plan.strategy == Strategy::Weighted {
                 s.input.check_history_at(&history, &s.as_of)
                     .with_context(|| format!("履歴 #{revision} は以前の記録と矛盾しています。原本を保管し、保存時の履歴を確認してください"))?;
+            }
+            // Numbered snapshots sort before values-*. Multiple revisions of
+            // one holding day are valid, but a backfill must not reuse it.
+            if !s.input.data.missing() {
+                dates.insert(s.input.data.date.clone());
             }
             read.0.push((p.clone(), meta));
             history.push(entry);
@@ -209,8 +272,17 @@ impl Directory {
         read.verify(self)?;
         Ok((history, batches, read))
     }
-    pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
-        let (history, batches, read) = self.records()?;
+    #[cfg(test)]
+    fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
+        self.save_checked(expected, input, self.records()?, || Ok(()))
+    }
+    fn save_checked(
+        &self,
+        expected: Option<&Entry>,
+        input: Input,
+        (history, batches, read): (Vec<Entry>, Vec<Batch>, ReadSet),
+        verify_location: impl FnOnce() -> Result<()>,
+    ) -> Result<Entry> {
         input.check_backfill_date(&batches)?;
         ensure!(
             history.last().map(|e| &e.checksum) == expected.map(|e| &e.checksum),
@@ -238,6 +310,7 @@ impl Directory {
             &read,
             &format!("{:012}.json", entry.snapshot.revision),
             &serde_json::to_vec_pretty(&entry)?,
+            verify_location,
         )?;
         let records = self
             .load()
@@ -248,7 +321,13 @@ impl Directory {
         );
         Ok(entry)
     }
-    fn append(&self, read: &ReadSet, target: &str, bytes: &[u8]) -> Result<()> {
+    fn append(
+        &self,
+        read: &ReadSet,
+        target: &str,
+        bytes: &[u8],
+        verify_location: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         self.check_location()?;
         let name = format!(
             ".tmp-{}-{}",
@@ -269,6 +348,7 @@ impl Directory {
             tmp.sync_all()?;
             read.verify(self)?;
             self.verify_temp(&tmp, &name, bytes)?;
+            verify_location()?;
             renameat_with(
                 &self.1,
                 name.as_str(),
@@ -593,6 +673,122 @@ mod publication {
 }
 
 #[cfg(test)]
+#[test]
+fn historical_root_rounding_is_confined_to_replay() {
+    for version in [8, 4, 5, 6] {
+        let home = tempfile::tempdir().unwrap();
+        let store = Directory(
+            home.path().canonicalize().unwrap(),
+            File::open(home.path()).unwrap(),
+        );
+        let mut input = weighted_sample();
+        input.data.cash = 0;
+        for (a, base) in input.plan.assets.iter_mut().zip([0, 3000, 7000]) {
+            a.base_bp = base;
+        }
+        input.plan.assets[1].sensitivity = Sensitivity::Half;
+        if version == 8 {
+            input.plan.assets[1].cap_bp = 9000;
+        } else if version == 5 {
+            input.plan.assets[1].minimum_yen = 1;
+        } else if version == 6 {
+            input.plan.schedule = Some(Schedule {
+                first_yen: 0,
+                points: vec![],
+            });
+        }
+        for (p, (value, nav, peak)) in input.data.positions.iter_mut().zip([(1, 9, 49), (2, 1, 1)])
+        {
+            p.value = value;
+            let q = p.quote.as_mut().unwrap();
+            q.nav = nav;
+            q.peak.as_mut().unwrap().nav = peak;
+        }
+        let day = today();
+        let snapshot = Snapshot {
+            version,
+            revision: 1,
+            previous: String::new(),
+            as_of: day.to_string(),
+            saved_at: OffsetDateTime::now_utc().unix_timestamp(),
+            report: input.evaluate_version(day, &[], version).unwrap(),
+            input: input.clone(),
+        };
+        assert_eq!(snapshot.report.as_ref().unwrap().rows[1].target, 1);
+        let original = Entry {
+            checksum: digest(&snapshot).unwrap(),
+            snapshot,
+        };
+        std::fs::write(
+            home.path().join("000000000001.json"),
+            serde_json::to_vec(&original).unwrap(),
+        )
+        .unwrap();
+        let next = store.save(Some(&original), input).unwrap();
+        assert_eq!(next.snapshot.version, 9);
+        assert_eq!(next.snapshot.report.as_ref().unwrap().rows[1].target, 2);
+        let mut interim = next.snapshot.clone();
+        interim.version = 8;
+        assert!(interim.matches_calculation().unwrap());
+        interim.report.as_mut().unwrap().rows[1].target = 0;
+        assert!(!interim.matches_calculation().unwrap());
+        let mut wrong = original.snapshot.clone();
+        wrong.version = 9;
+        assert!(!wrong.matches_calculation().unwrap());
+        assert_eq!(
+            *original.snapshot.current_report(day).unwrap(),
+            *next.snapshot.report.as_ref().unwrap()
+        );
+        assert_eq!(store.load().unwrap(), [original, next]);
+    }
+}
+
+#[test]
+fn capped_v4_replays_original_yen_but_recommends_whole_yen_limits() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Directory(
+        home.path().canonicalize().unwrap(),
+        File::open(home.path()).unwrap(),
+    );
+    let mut input = weighted_sample();
+    input.data.cash = 1;
+    for p in &mut input.data.positions {
+        p.value = 3;
+        let quote = p.quote.as_mut().unwrap();
+        quote.peak.as_mut().unwrap().nav = quote.nav;
+    }
+    input.plan.assets[1].cap_bp = 5000;
+    let day = today();
+    let snapshot = Snapshot {
+        version: 4,
+        revision: 1,
+        previous: String::new(),
+        as_of: day.to_string(),
+        saved_at: OffsetDateTime::now_utc().unix_timestamp(),
+        report: input.evaluate_version(day, &[], 4).unwrap(),
+        input: input.clone(),
+    };
+    assert_eq!(snapshot.report.as_ref().unwrap().rows[1].target, 4);
+    let original = Entry {
+        checksum: digest(&snapshot).unwrap(),
+        snapshot,
+    };
+    let path = home.path().join("000000000001.json");
+    let bytes = serde_json::to_vec(&original).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded[0], original);
+    assert_eq!(
+        loaded[0].snapshot.current_report(day).unwrap().rows[1].target,
+        3
+    );
+    let next = store.save(Some(&original), input).unwrap();
+    assert_eq!(next.snapshot.version, 8);
+    assert_eq!(next.snapshot.report.as_ref().unwrap().rows[1].target, 3);
+    assert_eq!(store.load().unwrap(), [original, next]);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
 #[test]
 fn legacy_and_inverse_replay_in_one_history() {
     let home = tempfile::tempdir().unwrap();

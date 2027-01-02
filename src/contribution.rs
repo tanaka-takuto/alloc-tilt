@@ -104,27 +104,11 @@ impl Input {
             "既存残高を維持して最低保有額を満たすには追加資金が{}円不足しています",
             minimum - deposit
         );
-        let mut report = evaluated.with_context(|| {
+        let report = evaluated.with_context(|| {
             funded
                 .unavailable(day)
                 .unwrap_or_else(|| "保有資産を確認してください".into())
         })?;
-        // Older reports can round a fractional cap upward. Only in that case,
-        // redistribute whole yen without changing the plan's root precision.
-        if report
-            .rows
-            .iter()
-            .zip(&self.plan.assets)
-            .any(|(row, asset)| row.target > asset.ceiling(report.total))
-        {
-            if let Some(reason) = self.plan.yen_constraint_error(report.total) {
-                anyhow::bail!(reason);
-            }
-            let (_, targets, _) = bounds::allocate(&funded, &mut report.rows, report.total, &[])?;
-            for (row, target) in report.rows.iter_mut().zip(targets) {
-                row.target = target;
-            }
-        }
         let within = self.plan.has_tolerance() && report.rebalance == Some(Rebalance::Within);
         let remaining = deposit - minimum;
         let mut rows = Vec::new();

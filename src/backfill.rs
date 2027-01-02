@@ -51,6 +51,10 @@ pub struct Backfill {
     pub days: Vec<Day>,
     pub errors: Vec<String>,
     pub confirmation: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review: Vec<FieldReview>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub daily_totals: BTreeMap<String, Option<u64>>,
 }
 
 fn date(text: &str) -> Result<String> {
@@ -70,17 +74,73 @@ fn date(text: &str) -> Result<String> {
     ensure!(date < today(), "過去の日付を指定してください");
     Ok(date.to_string())
 }
-fn aggregate(asset: &str) -> bool {
-    let normalized = asset
-        .to_ascii_lowercase()
-        .split_whitespace()
-        .collect::<String>();
-    let name = ["(円)", "[円]", "(jpy)", "[jpy]", "円"]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldAction {
+    Include,
+    Exclude,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct FieldChoice {
+    pub id: String,
+    pub action: FieldAction,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FieldValue {
+    pub row: usize,
+    pub date: String,
+    pub yen: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FieldReview {
+    pub id: String,
+    pub column: Option<usize>,
+    pub asset: String,
+    pub product: Option<String>,
+    pub values: Vec<FieldValue>,
+    pub action: Option<FieldAction>,
+}
+
+impl Backfill {
+    pub fn choices(&self) -> Vec<FieldChoice> {
+        self.review
+            .iter()
+            .filter_map(|field| {
+                Some(FieldChoice {
+                    id: field.id.clone(),
+                    action: field.action?,
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Detail,
+    Ambiguous,
+    Aggregate,
+}
+
+// Never infer a fund or an account from the spelling of a possible total.
+// Only unambiguous summary headings are blocked outright. Everything else
+// containing an aggregate marker needs a decision for that column or row.
+fn kind(label: &str) -> Kind {
+    let key: String = label
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let base = ["jpy", "usd", "yen", "円"]
         .iter()
-        .find_map(|suffix| normalized.strip_suffix(suffix))
-        .unwrap_or(&normalized);
-    matches!(
-        name,
+        .find_map(|unit| key.strip_suffix(unit))
+        .unwrap_or(&key);
+    if matches!(
+        base,
         "合計"
             | "総合計"
             | "総額"
@@ -89,10 +149,70 @@ fn aggregate(asset: &str) -> bool {
             | "資産合計"
             | "評価額合計"
             | "小計"
+            | "総計"
+            | "計"
+            | "総評価額"
+            | "資産総額"
+            | "総残高"
+            | "資産計"
+            | "件数"
+            | "社数"
+            | "口座数"
+            | "銘柄数"
             | "total"
             | "subtotal"
             | "grandtotal"
-    )
+            | "totalassets"
+            | "totalvalue"
+            | "portfoliototal"
+            | "assetstotal"
+    ) || [
+        "合計",
+        "小計",
+        "総計",
+        "合算",
+        "集計",
+        "総評価額",
+        "総資産",
+        "総残高",
+        "保有資産時価総額",
+        "grandtotal",
+        "subtotal",
+    ]
+    .iter()
+    .any(|word| key.contains(word))
+        && !key.contains("計画")
+    {
+        return Kind::Aggregate;
+    }
+    if [
+        "total",
+        "portfoliovalue",
+        "合算",
+        "計",
+        "総額",
+        "総資産",
+        "総評価額",
+        "総時価",
+        "総残高",
+        "総保有額",
+        "総金額",
+        "件数",
+        "社数",
+        "口座数",
+        "銘柄数",
+        "全保有分",
+        "全保有額",
+        "全口座分",
+        "全銘柄分",
+    ]
+    .iter()
+    .any(|term| key.contains(term))
+    {
+        Kind::Ambiguous
+    } else {
+        Kind::Detail
+    }
 }
 fn amount(text: &str) -> Result<Option<u64>> {
     if text.is_empty() {
@@ -158,6 +278,15 @@ fn fields(mut line: &str) -> Result<Vec<String>> {
 }
 
 pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Backfill> {
+    preview_csv_with_choices(csv, history, batches, &[])
+}
+
+pub fn preview_csv_with_choices(
+    csv: &str,
+    history: &[Entry],
+    batches: &[Batch],
+    choices: &[FieldChoice],
+) -> Result<Backfill> {
     ensure!(
         csv.len() <= 4 * 1024 * 1024,
         "CSVは4 MiB以内に分けてください"
@@ -216,7 +345,22 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         days: vec![],
         errors: vec![],
         confirmation: None,
+        review: vec![],
+        daily_totals: BTreeMap::new(),
     };
+    let mut decisions = HashMap::new();
+    for choice in choices {
+        ensure!(
+            decisions
+                .insert(choice.id.as_str(), choice.action)
+                .is_none(),
+            "同じ欄を複数回指定しています"
+        );
+    }
+    let mut input_id = None;
+    let mut columns_to_review: HashMap<usize, usize> = HashMap::new();
+    let mut excluded = HashSet::new();
+    let mut included = HashSet::new();
     let mut days: BTreeMap<String, Vec<Valuation>> = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut names = HashMap::new();
@@ -257,16 +401,15 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 let asset = if long { &cells[1] } else { &header[j] };
                 label(asset)?;
                 let key = name_key(asset);
-                ensure!(!aggregate(&key), "合計欄を除いてください（{asset}）");
                 ensure!(
                     seen.insert((day.clone(), key.clone())),
                     "{day} の {asset} が重複しています"
                 );
-                if !names.contains_key(&key) {
-                    assets.push(asset.clone());
-                }
+                let (known, asset_kind) = names
+                    .entry(key.clone())
+                    .or_insert_with(|| (asset.clone(), kind(&key)));
                 ensure!(
-                    names.entry(key).or_insert_with(|| asset.clone()) == asset,
+                    known == asset,
                     "同じ資産の表記を統一してください（{asset}）"
                 );
                 let product = if long {
@@ -279,13 +422,72 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 }
                 let yen = amount(&cells[if long { 2 } else { j }])
                     .with_context(|| format!("{asset} の金額を確認してください"))?;
+                let product_kind = product
+                    .as_deref()
+                    .map(|p| kind(&name_key(p)))
+                    .unwrap_or(Kind::Detail);
+                let kinds = [*asset_kind, product_kind];
+                ensure!(
+                    !kinds.contains(&Kind::Aggregate),
+                    "合計欄を除いてください（{asset}）"
+                );
+                if kinds.contains(&Kind::Ambiguous) {
+                    let row = i + 2;
+                    let column = (!long).then_some(j + 1);
+                    let index = if !long && let Some(&index) = columns_to_review.get(&j) {
+                        index
+                    } else {
+                        if input_id.is_none() {
+                            input_id = Some(fingerprint(&csv)?);
+                        }
+                        let position =
+                            column.map_or_else(|| format!("row-{row}"), |c| format!("column-{c}"));
+                        let id = format!("{position}-{}", input_id.as_deref().unwrap());
+                        let action = decisions.remove(id.as_str());
+                        let index = result.review.len();
+                        result.review.push(FieldReview {
+                            id,
+                            column,
+                            asset: asset.clone(),
+                            product: product.clone(),
+                            values: vec![],
+                            action,
+                        });
+                        if !long {
+                            result.columns[j].push_str(match action {
+                                Some(FieldAction::Exclude) => "（集計として除外）",
+                                Some(FieldAction::Include) => "（明細として取り込み）",
+                                None => "（未選択）",
+                            });
+                            columns_to_review.insert(j, index);
+                        }
+                        index
+                    };
+                    let field = &mut result.review[index];
+                    field.values.push(FieldValue {
+                        row,
+                        date: day.clone(),
+                        yen,
+                    });
+                    if field.action != Some(FieldAction::Include) {
+                        if long {
+                            excluded.insert((day.clone(), asset.clone()));
+                        }
+                        continue;
+                    }
+                }
+                if included.insert(asset.clone()) {
+                    assets.push(asset.clone());
+                }
                 values.push(Valuation {
                     asset: asset.clone(),
                     product,
                     yen,
                 });
             }
-            days.entry(day).or_default().extend(values);
+            if !values.is_empty() {
+                days.entry(day).or_default().extend(values);
+            }
             Ok(())
         })();
         if let Err(e) = row {
@@ -299,6 +501,19 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         assets.len() <= 256 && assets.len() * days.len() <= 100_000,
         "資産は256件、日数×資産数は10万件以内に分けてください"
     );
+    ensure!(
+        decisions.is_empty(),
+        "選択とCSVが一致しません。元のCSVを再確認してください"
+    );
+    let pending = result
+        .review
+        .iter()
+        .filter(|field| field.action.is_none())
+        .count();
+    if pending > 0 {
+        result.errors.push(format!("{pending}件が未選択です。各欄を集計として除外するか明細として取り込むか選択してください"));
+        return Ok(result);
+    }
     for (date, mut values) in days {
         if invalid_dates.contains(&date) {
             continue;
@@ -309,7 +524,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 .map(|v| v.asset.clone())
                 .collect::<HashSet<_>>();
             for asset in &assets {
-                if !present.contains(asset) {
+                if !present.contains(asset) && !excluded.contains(&(date.clone(), asset.clone())) {
                     values.push(Valuation {
                         asset: asset.clone(),
                         product: None,
@@ -322,6 +537,9 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         if let Err(e) = day.validate() {
             result.errors.push(format!("{}　{e}", day.date));
             continue;
+        }
+        if !result.review.is_empty() {
+            result.daily_totals.insert(day.date.clone(), day.total());
         }
         result.days.push(day);
     }

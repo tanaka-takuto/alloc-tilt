@@ -269,7 +269,22 @@ fn distribute(total: u64, weights: &[u64]) -> Vec<u64> {
     result
 }
 impl Plan {
+    fn has_fractional_power(&self) -> bool {
+        self.assets
+            .iter()
+            .any(|a| matches!(a.sensitivity, Sensitivity::Half | Sensitivity::OneHalf))
+    }
     pub fn version(&self) -> u32 {
+        let original = self.original_version();
+        if (4..=6).contains(&original) && self.has_fractional_power() {
+            9
+        } else if original == 4 && self.needs_bounds() {
+            8
+        } else {
+            original
+        }
+    }
+    fn original_version(&self) -> u32 {
         if self.has_tolerance() {
             7
         } else if self.schedule.is_some() {
@@ -323,7 +338,17 @@ impl Input {
         self.evaluate_shocked(as_of, &[])
     }
     fn evaluate_shocked(&self, as_of: Date, shocks: &[Shock]) -> Result<Option<Report>> {
+        self.evaluate_version(as_of, shocks, self.plan.version())
+    }
+    fn evaluate_version(
+        &self,
+        as_of: Date,
+        shocks: &[Shock],
+        version: u32,
+    ) -> Result<Option<Report>> {
         let Self { plan, data } = self;
+        // Format 4 capped ratios before rounding, but did not cap whole yen.
+        let bounds = matches!(version, 5..=9);
         let weighted = plan.strategy == Strategy::Weighted;
         let allocation_only = weighted && data.missing() && plan.products.is_empty();
         if !allocation_only {
@@ -537,7 +562,7 @@ impl Input {
             row.base_bp = base;
             row.target_bp = row.base_bp;
         }
-        if weighted && self.unavailable(as_of).is_some() {
+        if weighted && self.unavailable_with_bounds(as_of, bounds).is_some() {
             return Ok(None);
         }
         ensure!(
@@ -546,9 +571,9 @@ impl Input {
         );
         let mut rebalance = None;
         let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
-            let (weights, targets) = if plan.needs_bounds() {
+            let (weights, targets) = if bounds {
                 let (weights, targets, decision) =
-                    bounds::allocate(self, &mut rows, total, shocks)?;
+                    bounds::allocate(self, &mut rows, total, shocks, matches!(version, 7 | 9))?;
                 rebalance = decision;
                 (weights, targets)
             } else {

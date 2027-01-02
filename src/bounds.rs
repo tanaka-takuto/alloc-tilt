@@ -15,9 +15,6 @@ impl Plan {
         if !self.needs_bounds() {
             return None;
         }
-        self.yen_constraint_error(total)
-    }
-    pub(super) fn yen_constraint_error(&self, total: u64) -> Option<String> {
         let minimum: u64 = self.assets.iter().map(|a| a.minimum_yen).sum();
         if minimum > total {
             return Some(format!(
@@ -59,10 +56,11 @@ pub(super) fn allocate(
     rows: &mut [Row],
     total: u64,
     shocks: &[Shock],
+    exact_ties: bool,
 ) -> Result<(Vec<BigUint>, Vec<u64>, Option<Rebalance>)> {
     let mut precision = BigUint::from(10u64).pow(80);
     loop {
-        let raw = weighted::raw_weights_at(input, rows, shocks, &precision)?;
+        let raw = weighted::raw_weights_at(input, rows, shocks, &precision, exact_ties)?;
         let result = allocate_at(&input.plan, rows, total, &raw.values);
         if raw.count == 0 {
             return Ok((result.weights, result.yen, result.decision));
