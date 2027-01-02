@@ -25,8 +25,8 @@ else
 $body
 
 $marker"
-    gh release create "$TAG" --draft --verify-tag --target "$GITHUB_SHA" --title "Alloc Tilt $VERSION" --notes "$notes"
+    gh release create "$TAG" --draft --verify-tag --target "$GITHUB_SHA" --title "$TAG" --notes "$notes"
 fi
 gh release upload "$TAG" --clobber target/dist/Alloc-Tilt-arm64.zip target/dist/appcast.xml
 verify_target
-gh release edit "$TAG" --draft=false --latest
+gh release edit "$TAG" --title "$TAG" --draft=false --latest

@@ -42,6 +42,8 @@ main の CI が成功すると、同じ SHA が main へのマージ済み PR �
 
 失敗時は同じ SHA の実行を全ジョブ再実行してください。公開済みの版は再配布せず、同じ SHA の同じ版の自動生成した下書きのみ再開します。別の未配布タグがあると停止します。先にそのタグを作った main の CI を復旧してから、新しい SHA の実行をやり直します。古い実行が後から完了しても、新版を巻き戻しません。
 
+Release のタイトルにはタグ名（例 `v0.3.0`）を使います。旧形式の下書きから再開した場合も、公開時にタイトルをタグ名にそろえます。
+
 新しい下書きの作成時に、[GitHub の Generate release notes API](https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release) で変更一覧を生成します。初回は比較元を指定せず、以降は版の判定に使った前回の安定版タグを指定します。本文の先頭に配布対象と公証に関する注意、末尾にコミット SHA の HTML コメントを付けます。再試行時は末尾のコメントを照合し、下書きの本文をそのまま使います。
 
 `node --test script/release/plan.test.mjs` で版の判定、タグの衝突、本文の生成、下書きからの再開をテストします。公開操作は代役の gh で検査し、GitHub 上にタグや Release は作りません。

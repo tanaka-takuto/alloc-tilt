@@ -98,7 +98,7 @@ esac
   assert.match(calls, /release create[\s\S]*release upload[\s\S]*release edit/);
   assert.ok(calls.includes("api repos/test/fixture/releases/generate-notes --method POST -f tag_name=v" + version));
   assert.doesNotMatch(calls, /previous_tag_name/);
-  assert.ok(calls.includes("--title Alloc Tilt " + version + " --notes"));
+  assert.ok(calls.includes("--title v" + version + " --notes"));
   assert.match(run("new", "v0.0.9"), /generate-notes .* -f previous_tag_name=v0\.0\.9/);
   const body = readFileSync(join(dir, "body"), "utf8");
   assert.match(body, /^Apple Silicon \/ macOS 15 以降。Developer ID 署名・公証なし。/);
@@ -106,6 +106,13 @@ esac
   const retry = run("resume");
   assert.doesNotMatch(retry, /generate-notes|release create|--notes/);
   assert.match(retry, /release upload[\s\S]*release edit/);
+  const publish = `release edit v${version} --title v${version} --draft=false --latest`;
+  assert.ok(calls.includes(publish));
+  assert.ok(retry.includes(publish));
+  writeFileSync(join(dir, "body"), `Legacy notice\n<!-- alloc-tilt:${sha} -->`);
+  const legacy = run("resume");
+  assert.ok(legacy.includes(publish));
+  assert.doesNotMatch(legacy, /generate-notes|release create|--notes/);
   for (const mode of ["moved", "foreign", "published", "failure"]) {
     assert.throws(() => run(mode));
     assert.doesNotMatch(readFileSync(join(dir, "calls"), "utf8"), /release create|release upload|release edit/);
