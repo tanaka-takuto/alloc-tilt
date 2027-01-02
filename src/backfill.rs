@@ -165,6 +165,18 @@ fn aggregate(asset: &str) -> bool {
 // Match one complete identifier. The same rule applies to Japanese and
 // English accounts. Never concatenate IDs, counts or years across notes.
 fn lists_components(notes: &str, parts: &[&str]) -> bool {
+    // Account types and institution names can share one trailing 口座.
+    // Count each category separately: a fund can have one broker and one type.
+    for group in [&["nisa", "ideco", "一般", "特定"][..], &["証券", "銀行"]] {
+        if group
+            .iter()
+            .map(|term| notes.matches(term).count())
+            .sum::<usize>()
+            > 1
+        {
+            return true;
+        }
+    }
     if ["fund", "配当"]
         .iter()
         .any(|unit| notes.matches(unit).nth(1).is_some())
@@ -209,10 +221,12 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
                 | "nisa"
                 | "新nisa"
                 | "旧nisa"
+                | "つみたてnisa"
+                | "積立nisa"
                 | "保有"
                 | "ideco"
         ) || (["証券", "銀行"].iter().any(|s| owner.ends_with(s))
-            && !owner.starts_with(['全', '各', '両'])
+            && !owner.contains(['全', '各', '両'])
             && ![
                 "複数",
                 "つの",
@@ -222,6 +236,14 @@ fn lists_components(notes: &str, parts: &[&str]) -> bool {
                 "全て",
                 "社分",
                 "か所",
+                "行の",
+                "行分",
+                "社保有",
+                "行保有",
+                "および",
+                "及び",
+                "ならびに",
+                "並びに",
             ]
             .iter()
             .any(|s| owner.contains(s))
@@ -269,6 +291,14 @@ fn account_metadata(note: &str) -> bool {
             | "特定"
             | "一般"
             | "配当込み"
+            | "配当金込み"
+            | "配当金含む"
+            | "配当金を含む"
+            | "配当を含む"
+            | "源泉徴収あり"
+            | "源泉徴収なし"
+            | "源泉徴収有"
+            | "源泉徴収無"
             | "配当含む"
     ) || note.strip_prefix("s&p").is_some_and(|index| {
         let index = index
@@ -388,6 +418,10 @@ fn market_cap_descriptor(text: &str) -> bool {
 
 fn is_sum_label(name: &str) -> bool {
     if [
+        "件数",
+        "社数",
+        "口座数",
+        "銘柄数",
         "合計",
         "合算",
         "総計",

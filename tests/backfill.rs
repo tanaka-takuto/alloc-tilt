@@ -198,6 +198,23 @@ fn aggregate_labels_keep_their_meaning_with_qualifiers() {
         "Total U.S. Stock（銘柄AAA）（BBB）",
         "Total U.S. Stock（全証券口座）",
         "Total U.S. Stock（全保有銘柄）",
+        "Total U.S. Stock（NISA・特定口座）",
+        "Total U.S. Stock（特定口座）（一般）",
+        "Total U.S. Stock（国内各証券口座）",
+        "Total U.S. Stock（国内両銀行口座）",
+        "Total U.S. Stock（保有中の各証券口座）",
+        "Total U.S. Stock（国内全証券口座）",
+        "Total U.S. Stock（A証券とB証券口座）",
+        "Total World Stock（三葉銀行と千代田銀行口座）",
+        "Total World Stock（二行の銀行口座）",
+        "Total World Stock（二社の証券口座）",
+        "Total World Stock（二行分の銀行口座）",
+        "Total U.S. Stock（件数）",
+        "Total U.S. Stock（社数）",
+        "件数",
+        "銘柄数",
+        "社数",
+        "口座数",
         "Total U.S. Stock（口座A・B・C）",
         "Total U.S. Stock（口座2 / 3）",
         "Total U.S. Stock（口座2）（3件分）",
@@ -317,19 +334,23 @@ fn aggregate_labels_keep_their_meaning_with_qualifiers() {
 
 #[test]
 fn fund_annotations_cannot_list_multiple_assets() {
-    let funds = ["Bond Fund", "Stock Fund", "REIT Fund", "Equities Fund"];
-    for first in funds {
-        for second in funds {
-            for sep in ["/", "・", "、", " ", ""] {
-                let name = format!("Total Return ({first}){sep}({second})");
-                for csv in [
-                    format!("日付,株式,現金,{name}\n2024/1/1,100,200,300"),
-                    format!(
-                        "日付,資産名,評価額\n2024/1/1,株式,100\n2024/1/1,現金,200\n2024/1/1,{name},300"
-                    ),
-                ] {
-                    let p = preview_csv(&csv, &[], &[]).unwrap();
-                    assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
+    for funds in [
+        ["Bond Fund", "Stock Fund", "REIT Fund", "Equities Fund"],
+        ["NISA", "特定", "一般", "iDeCo"],
+    ] {
+        for first in funds {
+            for second in funds {
+                for sep in ["/", "・", "、", " ", ""] {
+                    let name = format!("Total Return ({first}){sep}({second})");
+                    for csv in [
+                        format!("日付,株式,現金,{name}\n2024/1/1,100,200,300"),
+                        format!(
+                            "日付,資産名,評価額\n2024/1/1,株式,100\n2024/1/1,現金,200\n2024/1/1,{name},300"
+                        ),
+                    ] {
+                        let p = preview_csv(&csv, &[], &[]).unwrap();
+                        assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
+                    }
                 }
             }
         }
@@ -360,6 +381,7 @@ fn market_cap_weighting_is_not_an_aggregate() {
         "Total Return（配当金含む）（NISA）",
         "Total Return（配当を含む）",
         "Total Return (Bond Fund)",
+        "Total Return (Bond Fund) (NISA)",
         "Total Return (Stock Fund)",
         "Total Return (配当含む)",
         "Total Return (配当込み)",
@@ -379,6 +401,10 @@ fn market_cap_weighting_is_not_an_aggregate() {
         "Total Stock Market ETF（口座番号：123）",
         "Total Stock Market ETF（架空三葉証券口座）",
         "Total Return（三葉銀行口座）",
+        "Total Return（口座A）（配当金込み）",
+        "Total Stock Market ETF（つみたてNISA口座）",
+        "Total Stock Market ETF（特定口座）（源泉徴収あり）",
+        "Total Stock Market ETF（特定口座）（源泉徴収なし）",
         "Total Stock Market ETF（銘柄AAA）",
         "Total Stock Market ETF（Account 2）",
         "Total Stock Market ETF（口座A1）（2024年）",
