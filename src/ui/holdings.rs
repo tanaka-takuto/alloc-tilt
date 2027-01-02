@@ -107,6 +107,19 @@ fn enter_follows_visible_amounts_and_respects_composition(cx: &mut gpui::TestApp
     cx.run_until_parked();
     cx.simulate_keystrokes("cmd-3");
     cx.run_until_parked();
+    for _ in 0..4 {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked()
+    }
+    cx.simulate_input("300000");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        assert_eq!(s.form.products[0].text(1, cx), "300000")
+    });
+    for _ in 0..4 {
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked()
+    }
     cx.update(|_, cx| {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("￥１，２３４ 円".into()))
     });
@@ -245,6 +258,15 @@ fn price_review_opens_the_changed_field_in_small_windows(cx: &mut gpui::TestAppC
                 .bounds()
                 .contains(&p.inputs[2].read(cx).last_bounds.unwrap().center())
         );
+    });
+    let b = cx.debug_bounds("価格を元に戻す").unwrap();
+    cx.simulate_click(b.center(), Default::default());
+    cx.run_until_parked();
+    cx.simulate_input("9875");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        assert_eq!(s.form.account.text(0, cx), "200000");
+        assert_eq!(s.form.products[0].text(2, cx), "9875");
     });
 }
 
@@ -424,12 +446,17 @@ impl Dashboard {
                             p.nav == prev.nav && p.date == prev.date && p.source == prev.source
                         }))
                 {
-                    head = head.child(muted(format!(
-                        "{baseline}の基準価額 {}　価格日 {} → {}",
-                        money(prev.nav),
-                        prev.date,
-                        q.date
-                    )));
+                    let mut details = vec![];
+                    if q.nav != prev.nav {
+                        details.push(format!("{baseline}の基準価額 {}", money(prev.nav)))
+                    }
+                    if q.date != prev.date {
+                        details.push(format!("価格日 {} → {}", prev.date, q.date))
+                    }
+                    if q.source != prev.source {
+                        details.push(format!("取得元 {} → {}", prev.source, q.source))
+                    }
+                    head = head.child(muted(details.join("　")));
                 }
                 if q.peak != prev.peak
                     && !(baseline == "前回" && saved_q.is_some_and(|p| p.peak == prev.peak))
@@ -599,6 +626,7 @@ impl Dashboard {
                             move |s, _| {
                                 let p = &mut s.form.products[n];
                                 p.selected = Some(target);
+                                s.state.refocus = true;
                                 p.picking = false;
                                 Ok(())
                             },
@@ -617,12 +645,14 @@ impl Dashboard {
                         move |s, cx| {
                             let p = &mut s.form.products[n];
                             p.confirmed_name = p.text(0, cx);
+                            s.state.refocus = true;
                             Ok(())
                         },
                     ))
                     .child(control("価格欄を空にする", cx, move |s, cx| {
                         s.form.products[n].clear_quote(cx);
-                        s.state.refocus = true;
+                        s.form.products[n].expanded = true;
+                        s.state.focus_product = Some((n, 2));
                         Ok(())
                     })),
             )
@@ -630,7 +660,8 @@ impl Dashboard {
         if f.expanded || price.is_some_and(|q| update_label(f, q, cx).is_some()) {
             tools = tools.child(control("価格を元に戻す", cx, move |s, cx| {
                 s.form.products[n].reset_quote(cx);
-                s.state.refocus = true;
+                s.form.products[n].expanded = true;
+                s.state.focus_product = Some((n, 2));
                 Ok(())
             }));
         }
@@ -673,6 +704,7 @@ impl Dashboard {
                         cx,
                         move |s, _| {
                             s.form.products[n].rechecked = Some((nav, day.clone()));
+                            s.state.focus_product = Some((n, 2));
                             Ok(())
                         },
                     )))
@@ -816,12 +848,14 @@ impl Dashboard {
                 if page > 0 {
                     summary = summary.child(control("前の変更", cx, move |s, _| {
                         s.state.change_page = page - 1;
+                        s.state.refocus = true;
                         Ok(())
                     }))
                 }
                 if page < last {
                     summary = summary.child(control("次の変更", cx, move |s, _| {
                         s.state.change_page = page + 1;
+                        s.state.refocus = true;
                         Ok(())
                     }))
                 }

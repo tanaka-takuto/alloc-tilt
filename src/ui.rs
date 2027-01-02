@@ -1,4 +1,4 @@
-use gpui::AnimationExt;
+use gpui::{AnimationExt, Focusable};
 mod allocation_plot;
 mod backfill;
 mod contribution;
@@ -289,6 +289,12 @@ fn button(
                     this.form.products[n].inputs[i]
                         .update(cx, |v, cx| v.focus_selected(window, cx));
                     this.state.reveal_on_entry = true;
+                } else if matches!(this.page, Page::Holdings)
+                    && std::mem::take(&mut this.state.refocus)
+                {
+                    if let Some(root) = &this.state.navigation_focus {
+                        window.focus(root, cx)
+                    }
                 } else if let Some(index) = this.state.focus_amount {
                     this.form.focus_amount(index, window, cx);
                 } else if previous != std::mem::discriminant(&this.page)
@@ -1345,7 +1351,21 @@ impl Dashboard {
             }
         };
     }
-    fn reveal_tab_target(&self, w: &Window, cx: &App) {
+    fn reveal_tab_target(&self, w: &mut Window, cx: &mut App) {
+        if matches!(self.page, Page::Holdings) {
+            let inputs = std::iter::once(&self.form.account.inputs[0]).chain(
+                self.form
+                    .products
+                    .iter()
+                    .flat_map(|p| [&p.inputs[1], &p.inputs[2], &p.inputs[4]]),
+            );
+            if let Some(e) = inputs
+                .into_iter()
+                .find(|e| e.read(cx).focus_handle(cx).is_focused(w))
+            {
+                e.update(cx, |v, cx| v.focus_selected(w, cx))
+            }
+        }
         if matches!(self.page, Page::Start | Page::Rebalance) {
             // Both pages keep their tab stops above the scrollable report.
             self.state.dashboard_scroll.set_offset(Default::default());
@@ -2118,7 +2138,7 @@ impl Render for Dashboard {
             .bg(rgb(0xf9fbfc))
             .text_color(rgb(0x17323a))
             .text_size(px(15.))
-            .when(focus_navigation, |d| d.track_focus(focus))
+            .when(focus_navigation || active==2, |d| d.track_focus(focus))
             .when(focus_navigation || editing, |d| d
                 .on_action(cx.listener(|s,_:&crate::field::Tab,w,cx|{
                     w.focus_next(cx);
