@@ -41,6 +41,27 @@ fn spreadsheet() {
 }
 
 #[test]
+fn invalid_rows_and_reserved_headers() {
+    for name in ["日付", "評価日", "Ｄａｔｅ"] {
+        assert!(
+            preview_csv(
+                &format!("日付,{name},現金\n2024/1/1,20240101,100"),
+                &[],
+                &[]
+            )
+            .is_err()
+        );
+    }
+    for csv in [
+        "日付,株式,現金,債券\n2024/1/1,700,x,300",
+        "日付,株式,現金,合計\n2024/1/1,700,300,1000",
+    ] {
+        let p = preview_csv(csv, &[], &[]).unwrap();
+        assert!(!p.errors.is_empty() && p.days.is_empty());
+    }
+}
+
+#[test]
 fn atomic_import() {
     let home = tempfile::tempdir().unwrap();
     let run = |args: &[&str], input: &str, ok: bool| {

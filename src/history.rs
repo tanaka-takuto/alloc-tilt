@@ -642,6 +642,10 @@ fn allocation_then_prices_preserve_old_records() {
     plan.plan.products.clear();
     let first = store.save(None, plan.clone()).unwrap();
     assert!(first.snapshot.report.is_none());
+    let mut past = first.clone();
+    past.snapshot.as_of = "2020-03-01".into();
+    let csv = "日付,現金\n2020/3/1,100";
+    assert!(preview_csv(csv, &[past], &[]).unwrap().errors.is_empty());
     assert_eq!(store.load().unwrap(), std::slice::from_ref(&first));
     let second = store.save(Some(&first), weighted_sample()).unwrap();
     assert!(store.save(Some(&second), plan).is_err());

@@ -175,6 +175,14 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         let mut seen = HashSet::new();
         for (i, h) in header.iter().enumerate().skip(1) {
             label(h)?;
+            ensure!(
+                !matches!(
+                    name_key(h).to_ascii_lowercase().as_str(),
+                    "日付" | "評価日" | "date"
+                ),
+                "{}列目の評価日が重複しています",
+                i + 1
+            );
             ensure!(seen.insert(name_key(h)), "列が重複しています（{h}）");
             columns.push(format!("{}列目 → {h}", i + 1));
         }
@@ -193,7 +201,9 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
     let mut occupied = HashSet::new();
     for e in history {
         let s = &e.snapshot;
-        occupied.insert(evaluation_day(s));
+        if !s.input.data.missing() {
+            occupied.insert(evaluation_day(s));
+        }
     }
     occupied.extend(
         batches
@@ -215,11 +225,18 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                     .errors
                     .push(format!("{}行目　{day} は保存済みです", i + 2));
             }
-            let values = days.entry(day.clone()).or_default();
+            let mut values = vec![];
             for j in 1..if long { 2 } else { cells.len() } {
                 let asset = if long { &cells[1] } else { &header[j] };
                 label(asset)?;
                 let key = name_key(asset);
+                ensure!(
+                    !matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "合計" | "総額" | "総資産" | "小計" | "total" | "subtotal" | "grand total"
+                    ),
+                    "合計欄を除いてください（{asset}）"
+                );
                 ensure!(
                     seen.insert((day.clone(), key.clone())),
                     "{day} の {asset} が重複しています"
@@ -247,6 +264,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                     yen,
                 });
             }
+            days.entry(day).or_default().extend(values);
             Ok(())
         })();
         if let Err(e) = row {
@@ -276,6 +294,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         let day = Day { date, values };
         if let Err(e) = day.validate() {
             result.errors.push(format!("{}　{e}", day.date));
+            continue;
         }
         result.days.push(day);
     }

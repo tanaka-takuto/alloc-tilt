@@ -94,7 +94,7 @@ pub fn run(args: &[String]) -> Result<Value> {
     if args == ["history"] {
         let mut rows=history.iter().map(|e|{
             let s=&e.snapshot;
-            json!({"revision":s.revision,"as_of":s.as_of,"evaluation_date":evaluation_day(s),"saved_at":s.saved_at,"total":s.input.total()})
+            json!({"revision":s.revision,"as_of":s.as_of,"evaluation_date":(!s.input.data.missing()).then_some(evaluation_day(s)),"saved_at":s.saved_at,"total":s.input.total()})
         }).collect::<Vec<_>>();
         for batch in batches {
             for day in batch.days {
@@ -102,9 +102,16 @@ pub fn run(args: &[String]) -> Result<Value> {
             }
         }
         rows.sort_by(|a, b| {
-            a["evaluation_date"]
-                .as_str()
-                .cmp(&b["evaluation_date"].as_str())
+            fn key(row: &Value) -> (Option<&str>, Option<i64>, Option<u64>) {
+                (
+                    row["evaluation_date"]
+                        .as_str()
+                        .or_else(|| row["as_of"].as_str()),
+                    row["saved_at"].as_i64(),
+                    row["revision"].as_u64(),
+                )
+            }
+            key(a).cmp(&key(b))
         });
         return Ok(json!(rows));
     }
