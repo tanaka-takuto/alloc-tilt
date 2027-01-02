@@ -331,12 +331,16 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
             .next()
             .unwrap_or_default()
             .trim();
-        let owner = base
+        let bare = base
+            .rsplit_once(['・', '/', ' '])
+            .filter(|(_, ty)| account_metadata(ty.trim()) || ty.trim().ends_with("口座"))
+            .map_or(base, |(name, _)| name.trim());
+        let owner = bare
             .rsplit_once("口座")
             .filter(|(_, id)| single_identifier(id.trim()))
-            .map_or(base, |(owner, _)| owner.trim());
+            .map_or(bare, |(owner, _)| owner.trim());
         let stem = owner.trim_end_matches("銀行").trim_end_matches("証券");
-        for alias in [key.as_str(), base, owner, stem] {
+        for alias in [key.as_str(), base, bare, owner, stem] {
             if !alias.is_empty() {
                 aliases.entry(alias).or_insert_with(Vec::new).push(j);
             }
@@ -359,8 +363,9 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
         let asset = assets[i].as_str();
         // A generic heading can refer to all accounts without giving the
         // individual column names. Do not infer this for a named ETF.
+        let normalized: String = descriptor.chars().filter(|c| c.is_alphanumeric()).collect();
         if assets.len() >= 3
-            && matches!(descriptor.split_whitespace().last(), Some("stock" | "bond"))
+            && (normalized.ends_with("stock") || normalized.ends_with("bond"))
             && note.split_once('と').is_some_and(|(a, b)| {
                 a.chars().count() >= 2
                     && ["証券口座", "銀行口座"].iter().any(|suffix| {
@@ -383,12 +388,15 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
         let mut all = vec![];
         let mut listed = vec![];
         let mut ambiguous = false;
+        let mut labels = HashSet::new();
         for part in note.split(['(', '[', '【', '「', '《']) {
             let annotation = part
                 .trim()
                 .trim_end_matches([')', ']', '】', '」', '》'])
                 .trim();
             let metadata = account_metadata(annotation);
+            let mut part_labels = HashSet::new();
+            let mut part_ambiguous = false;
             let mut members = vec![];
             let mut rest = part;
             while !rest.is_empty() {
@@ -411,10 +419,20 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
                             .any(|suffix| after.starts_with(suffix))
                     })
                 }) {
-                    ambiguous |= accounts.len() > 1;
+                    // Count distinct aliases, not the accounts behind one
+                    // ticker. A single SPY annotation can identify a fund.
+                    let is_note = metadata || account_metadata(alias);
+                    if !is_note {
+                        labels.insert(*alias);
+                        part_labels.insert(*alias);
+                        part_ambiguous |= accounts.len() > 1;
+                    }
                     for &j in accounts {
                         if i != j && !members.contains(&assets[j].as_str()) {
                             members.push(assets[j].as_str());
+                            if !is_note && !listed.contains(&assets[j].as_str()) {
+                                listed.push(assets[j].as_str());
+                            }
                         }
                     }
                     rest = &rest[alias.len()..];
@@ -437,15 +455,13 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
                 if !all.contains(&member) {
                     all.push(member);
                 }
-                if !metadata && !listed.contains(&member) {
-                    listed.push(member);
-                }
             }
+            ambiguous |= part_ambiguous;
             if members.len() >= 2 {
                 groups.push(ComponentGroup {
                     asset,
                     members,
-                    ambiguous,
+                    ambiguous: part_ambiguous && part_labels.len() >= 2,
                 });
             }
         }
@@ -460,7 +476,7 @@ fn named_components(assets: &[String]) -> Vec<ComponentGroup<'_>> {
                 groups.push(ComponentGroup {
                     asset,
                     members: all,
-                    ambiguous,
+                    ambiguous: ambiguous && labels.len() >= 2,
                 });
             }
         }
