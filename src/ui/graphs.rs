@@ -40,7 +40,7 @@ pub(super) fn composition(
                 .id(("slice", n))
                 .h_full()
                 .flex_shrink_0()
-                .on_hover(asset_hover(n, cx))
+                .on_hover(asset_hover(n, "band", cx))
                 .when(
                     state.hover_asset.is_some() && state.hover_asset != Some(n),
                     |d| d.opacity(0.55),
@@ -299,10 +299,12 @@ pub(super) fn spring(target: f32, reduce: bool) -> gpui::SpringAnimation<f32> {
 
 pub(super) fn asset_hover(
     n: usize,
+    source: &'static str,
     cx: &mut Context<Dashboard>,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     cx.listener(move |s, over: &bool, _, cx| {
-        if *over || s.state.hover_asset == Some(n) {
+        if *over || (s.state.hover_asset == Some(n) && s.state.hover_source == source) {
+            s.state.hover_source = source;
             s.state.hover_asset = over.then_some(n);
             cx.notify();
         }
@@ -388,7 +390,7 @@ pub(super) fn distribution(r: &Report, state: &Session, cx: &mut Context<Dashboa
                     "{label}　{}%",
                     percent(row.current_bp)
                 )))
-                .on_hover(asset_hover(n, cx)),
+                .on_hover(asset_hover(n, "legend", cx)),
         );
     }
     let selected = active.map(|n| &r.rows[n]);

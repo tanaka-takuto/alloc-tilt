@@ -435,13 +435,13 @@ fn trend_keeps_missing_valuations_and_excludes_settings(cx: &mut gpui::TestAppCo
     cx.simulate_mouse_move(c + gpui::point(px(52.), px(0.)), None, Default::default());
     cx.run_until_parked();
     view.read_with(cx, |s, _| assert!(s.state.ring_asset.is_some()));
-    for label in ["内訳 1", "推移点 1", "内訳 1", "推移点 2"] {
+    for label in ["内訳 1", "比較 1", "推移点 1", "内訳 1", "推移点 2"] {
         let p = cx.debug_bounds(label).unwrap().center();
         cx.simulate_mouse_move(p, None, Default::default());
         cx.run_until_parked();
         view.read_with(cx, |s, _| match label {
             "推移点 1" => assert_eq!(s.state.hover_point, Some(1)),
-            "内訳 1" => assert_eq!(s.state.hover_asset, Some(1)),
+            "内訳 1" | "比較 1" => assert_eq!(s.state.hover_asset, Some(1)),
             _ => {
                 assert_eq!(s.state.hover_asset, None);
                 assert_eq!(s.state.hover_point, Some(2));

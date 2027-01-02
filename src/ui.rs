@@ -1,4 +1,5 @@
 use gpui::AnimationExt;
+mod allocation_plot;
 mod backfill;
 mod crash;
 mod graphs;
@@ -67,7 +68,9 @@ struct Session {
     editor_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     dashboard_scroll: gpui::ScrollHandle,
     legend_scroll: gpui::ScrollHandle,
+    plot: allocation_plot::Plot,
     hover_asset: Option<usize>,
+    hover_source: &'static str,
     ring_asset: Option<usize>,
     hover_point: Option<usize>,
     saved_revision: Option<usize>,
@@ -371,7 +374,7 @@ impl Dashboard {
             if let (Some(total), Ok(i)) = (self.form.draft_total(cx), self.form.allocation(cx))
                 && i.evaluate(today()).is_ok()
             {
-                heading = "総資産に応じた基本配分";
+                heading = "現在額での基本配分";
                 positive = i.plan.positive_bases(total);
                 for ((_, base), v) in allocations.iter_mut().zip(i.plan.base_bps(total)) {
                     *base = Some(v);
@@ -408,7 +411,7 @@ impl Dashboard {
                         .child(
                             div()
                                 .id(("compact-name", n))
-                                .on_hover(graphs::asset_hover(n, cx))
+                                .on_hover(graphs::asset_hover(n, "compact", cx))
                                 .when(self.state.hover_asset == Some(n), |d| d.bg(rgb(0xc5e4de)))
                                 .max_w(px(150.))
                                 .when(!self.state.show_names, |d| d.truncate())
@@ -455,7 +458,7 @@ impl Dashboard {
                         .child(
                             div()
                                 .id(("allocation-name", n))
-                                .on_hover(graphs::asset_hover(n, cx))
+                                .on_hover(graphs::asset_hover(n, "standard", cx))
                                 .when(self.state.hover_asset == Some(n), |d| d.bg(rgb(0xc5e4de)))
                                 .min_w_0()
                                 .when(!self.state.show_names, |d| d.truncate())
@@ -726,7 +729,7 @@ impl Dashboard {
         });
         view = view.child(line().child(add));
         if self.form.first.is_none() {
-            return view.child(
+            return view.child(self.allocation_plot(cx)).child(
                 card()
                     .child(title("総資産に応じた基本配分（任意）"))
                     .child(muted(
@@ -763,17 +766,18 @@ impl Dashboard {
             s.state.focus_amount = Some(s.form.points.len());
             Ok(())
         })));
-        match self.form.allocation(cx).and_then(|i| {
-            i.evaluate(today())?;
-            Ok(i)
-        }) {
-            Ok(i) => view.child(schedule_view(
+        let mut view = view.child(self.allocation_plot(cx));
+        if self.state.show_names
+            && let Ok(i) = self.form.allocation(cx)
+            && i.evaluate(today()).is_ok()
+        {
+            view = view.child(schedule_view(
                 &i.plan,
                 self.form.draft_total(cx),
                 preview.as_ref().map(|(_, r)| r),
-            )),
-            Err(e) => view.child(div().text_color(rgb(0xa23d24)).child(format!("{e:#}"))),
+            ));
         }
+        view
     }
     fn point_header(
         &self,
@@ -875,7 +879,7 @@ impl Dashboard {
                     .child(
                         div()
                             .id(("holding-label", n))
-                            .on_hover(graphs::asset_hover(n, cx))
+                            .on_hover(graphs::asset_hover(n, "holdings", cx))
                             .when(self.state.hover_asset == Some(n), |d| d.bg(rgb(0xc5e4de)))
                             .min_w_0()
                             .when(compact, |d| d.max_w(px(120.)))
@@ -1502,6 +1506,7 @@ impl Dashboard {
             self.state.read_failed = true;
         }
         self.state.history_page = 0;
+        self.state.plot.reset();
         self.state.hover_asset = None;
         self.state.ring_asset = None;
         self.state.hover_point = None;
@@ -1611,7 +1616,7 @@ impl Dashboard {
                         self.state.hover_asset.or(self.state.ring_asset) == Some(n),
                         |d| d.bg(rgb(0xe2f2ef)),
                     )
-                    .on_hover(graphs::asset_hover(n, cx))
+                    .on_hover(graphs::asset_hover(n, "comparison", cx))
                     .child(overview::comparison(n, row, a, self.state.show_names))
                     .when(self.state.show_names, |d| d.child(muted(money(row.value)))),
             );
@@ -1760,6 +1765,10 @@ impl Render for Dashboard {
                 || self.state.folder_input.is_some(),
         );
         let mut constraint_error = None;
+        self.state
+            .plot
+            .focus
+            .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
         let editing = matches!(self.page, Page::Edit | Page::Holdings);
         let preview = if editing && !self.state.read_failed {
             let result = self.draft(cx);
@@ -1821,7 +1830,9 @@ impl Render for Dashboard {
                     if layout_changed || view.read(cx).state.editor_bounds != Some(bounds) {
                         view.update(cx, |s, cx| {
                             s.state.editor_bounds = Some(bounds);
-                            s.form.reveal_focus(w, cx);
+                            if !s.state.plot.reveal(&s.form.scroll, w) {
+                                s.form.reveal_focus(w, cx);
+                            }
                         });
                         w.refresh();
                     }
@@ -2218,11 +2229,20 @@ impl Render for Dashboard {
                     .p_2(),
                 )
                 .child(
-                    muted(if active == 0 {
-                        "PgUp / PgDn　画面"
-                    } else {
-                        "PgUp / PgDn　内訳"
-                    })
+                    muted(
+                        if active == 0
+                            || self
+                                .state
+                                .plot
+                                .focus
+                                .as_ref()
+                                .is_some_and(|f| f.is_focused(window))
+                        {
+                            "PgUp / PgDn　画面"
+                        } else {
+                            "PgUp / PgDn　内訳"
+                        },
+                    )
                     .px_2(),
                 )
                 .child(
@@ -2243,6 +2263,9 @@ impl Render for Dashboard {
                         })),
                 );
         }
+        if shortcuts && active == 1 {
+            side = side.child(muted("⌘G 基本配分グラフ").p_2());
+        }
         div()
             .size_full()
             .flex()
@@ -2253,12 +2276,12 @@ impl Render for Dashboard {
             .when(focus_navigation || editing, |d| d
                 .on_action(cx.listener(|s,_:&crate::field::Tab,w,cx|{
                     w.focus_next(cx);
-                    if matches!(s.page,Page::Start) { s.state.dashboard_scroll.set_offset(Default::default()); } else {s.form.reveal_focus(w,cx);}
+                    if matches!(s.page,Page::Start) { s.state.dashboard_scroll.set_offset(Default::default()); } else if !s.state.plot.reveal(&s.form.scroll,w) {s.form.reveal_focus(w,cx);}
                     cx.notify();
                 }))
                 .on_action(cx.listener(|s,_:&crate::field::Prev,w,cx|{
                     w.focus_prev(cx);
-                    if matches!(s.page,Page::Start) { s.state.dashboard_scroll.set_offset(Default::default()); } else {s.form.reveal_focus(w,cx);}
+                    if matches!(s.page,Page::Start) { s.state.dashboard_scroll.set_offset(Default::default()); } else if !s.state.plot.reveal(&s.form.scroll,w) {s.form.reveal_focus(w,cx);}
                     cx.notify();
                 })))
             .capture_any_mouse_down(cx.listener(|s,e: &gpui::MouseDownEvent,_,_| { if e.button == gpui::MouseButton::Left {s.state.mouse_down=true;} }))
@@ -2266,7 +2289,7 @@ impl Render for Dashboard {
             .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|s,_,_,_|s.state.mouse_down=false))
             .when(shortcuts, |d| d.capture_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
                 if !s.state.mouse_down && e.keystroke.modifiers == gpui::Modifiers::default() && matches!(e.keystroke.key.as_str(),"pageup"|"pagedown") {
-                    let scroll=if scroll_page {&s.state.dashboard_scroll} else {&s.state.legend_scroll};
+                    let scroll=if scroll_page {&s.state.dashboard_scroll} else if s.state.plot.focus.as_ref().is_some_and(|f|f.is_focused(w)){&s.form.scroll} else {&s.state.legend_scroll};
                     let dy=scroll.bounds().size.height*if e.keystroke.key=="pageup"{0.85}else{-0.85};
                     scroll.set_offset(scroll.offset()+gpui::point(px(0.),dy));cx.stop_propagation();cx.notify();return;
                 }
@@ -2275,6 +2298,7 @@ impl Render for Dashboard {
                     "1" => 0,
                     "2" => 1,
                     "3" => 2,
+                    "g" if active==1=>{w.focus(s.state.plot.focus.as_ref().unwrap(),cx);s.state.plot.reveal(&s.form.scroll,w);cx.notify();cx.stop_propagation();return;},
                     "." if active!=3 => {s.state.reduce_motion = !s.state.reduce_motion;cx.stop_propagation();cx.notify();return;} ,
                     "/" if active!=3 => { s.state.show_names = !s.state.show_names; s.state.reveal_on_entry=true; cx.stop_propagation(); cx.notify(); return; },
                     _ => return,
