@@ -30,6 +30,56 @@ impl Crash {
             .ok()
             .filter(|&v| v < FULL)
     }
+    pub fn status(&self, w: &Window, cx: &mut Context<Dashboard>) -> Div {
+        let invalid = self
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, f))| Self::rate(f, cx).is_none())
+            .min_by_key(|(_, (_, f))| !f.read(cx).focus_handle(cx).is_focused(w));
+        let line = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(34.))
+            .px_2()
+            .rounded_md()
+            .text_sm();
+        let Some((n, (name, _))) = invalid else {
+            return line
+                .text_color(rgb(0x526971))
+                .child("追加下落率　0〜99.99%（小数第2位まで）");
+        };
+        div().child(
+            line.id("invalid-shock")
+                .debug_selector(move || format!("下落率エラー {n}"))
+                .bg(rgb(0xffe9dc))
+                .text_color(rgb(0x8a341f))
+                .cursor_pointer()
+                .child(div().flex_shrink_0().child("試算不可"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(format!("{}. {name}", n + 1)),
+                )
+                .child(div().flex_shrink_0().child("0〜99.99%（小数第2位まで）"))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(rgb(0x096e63))
+                        .child("訂正 ↗"),
+                )
+                .on_click(cx.listener(move |s: &mut Dashboard, _, w, cx| {
+                    if let Page::Crash(c) = &s.page {
+                        w.focus(&c.fields[n].1.read(cx).focus_handle(cx), cx);
+                        c.reveal(w, cx);
+                        cx.notify();
+                    }
+                })),
+        )
+    }
     fn shocks(&self, cx: &App) -> Result<Vec<Shock>> {
         self.fields
             .iter()
@@ -135,7 +185,15 @@ impl Crash {
         for (n, (name, f)) in self.fields.iter().enumerate() {
             controls = controls.child(
                 line()
-                    .child(div().min_w(px(105.)).max_w_full().child(name.clone()))
+                    .when(Self::rate(f, cx).is_none(), |d| {
+                        d.bg(rgb(0xffe9dc)).rounded_md()
+                    })
+                    .child(
+                        div()
+                            .min_w(px(105.))
+                            .max_w_full()
+                            .child(format!("{}. {name}", n + 1)),
+                    )
                     .child(div().flex_1().min_w(px(150.)).child(self.slider(n, cx)))
                     .child(
                         div()
@@ -145,15 +203,12 @@ impl Crash {
                     )
                     .child("%"),
             );
-            if Self::rate(f, cx).is_none() {
-                controls = controls.child(
-                    warning("0〜99.99%で入力してください（小数第2位まで）".into())
-                        .debug_selector(move || format!("下落率エラー {n}")),
-                );
-            }
         }
         let mut body = stack().child(controls);
-        match self.shocks(cx).and_then(|s| i.simulate(today(), &s)) {
+        let Ok(shocks) = self.shocks(cx) else {
+            return body;
+        };
+        match i.simulate(today(), &shocks) {
             Err(e) => body.child(warning(format!("{e:#}"))),
             Ok(s) => {
                 body = body
@@ -384,6 +439,30 @@ fn tab_reveals_shock_fields(cx: &mut gpui::TestAppContext) {
             cx.run_until_parked();
         }
         let n = if key == "tab" { 12 } else { 0 };
+        if n == 12 {
+            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_input("100");
+            cx.run_until_parked();
+            let warning = cx.debug_bounds("下落率エラー 12").unwrap();
+            assert!(
+                warning.top() >= px(0.)
+                    && warning.bottom() <= px(600.)
+                    && warning.right() <= px(640.)
+            );
+            view.update(cx, |s, cx| {
+                let Page::Crash(c) = &s.page else { panic!() };
+                c.scroll.set_offset(Default::default());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_click(warning.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("追加下落率 12").unwrap().bottom() <= px(600.));
+            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_input("15");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("下落率エラー 12").is_none());
+        }
         let viewport = view.read_with(cx, |s, _| {
             let Page::Crash(c) = &s.page else { panic!() };
             c.scroll.bounds()

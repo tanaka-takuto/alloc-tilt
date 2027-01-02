@@ -1207,7 +1207,7 @@ fn bar(bp: u64, color: u32) -> Div {
 impl Dashboard {
     // Refresh the read-only views independently of the revision a draft was based on.
     fn refresh_records(&mut self, cx: &mut App) -> Result<()> {
-        let store = Store::open()?;
+        let store = Store::open_existing()?;
         let history = store.load()?;
         self.apply_records(store.path().to_owned(), history, cx);
         Ok(())
@@ -1562,6 +1562,11 @@ impl Render for Dashboard {
             .child(title(LABELS[active]).when(editing, |t| t.min_w(px(140.)).flex_shrink_0()));
         if dirty {
             nav = nav.child(div().text_color(rgb(0x994114)).child("下書きあり"));
+        }
+        if let Page::Crash(c) = &self.page
+            && !self.state.read_failed
+        {
+            nav = stack().gap_1().child(nav).child(c.status(window, cx));
         }
         let (key, body) = match &self.page {
             _ if self.state.read_failed => (

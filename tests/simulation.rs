@@ -185,3 +185,40 @@ fn zero_value_has_no_drawdown_even_with_a_minimum_purchase() {
     assert_eq!(s.simulated.drawdown_bp, [None, None]);
     assert_eq!(s.simulated.report.unwrap().rows[1].trade, 250000);
 }
+
+#[test]
+fn zero_shocks_keep_the_same_yen_rounding_and_totals() {
+    let mut cap = weighted_sample();
+    cap.plan.products.truncate(1);
+    cap.data.positions.truncate(1);
+    cap.plan.assets.truncate(2);
+    cap.data.cash = 400000;
+    cap.data.positions[0].value = 600001;
+    cap.plan.assets[0].base_bp = 4000;
+    cap.plan.assets[1].base_bp = 6000;
+    cap.plan.assets[1].cap_bp = 6000;
+    let mut tie = weighted_sample();
+    tie.data.cash = 0;
+    tie.plan.assets[0].base_bp = 0;
+    tie.plan.assets[1].base_bp = 3000;
+    tie.plan.assets[2].base_bp = 7000;
+    tie.plan.assets[1].sensitivity = Sensitivity::Half;
+    for (p, (value, nav, peak)) in tie.data.positions.iter_mut().zip([(1, 9, 49), (2, 1, 1)]) {
+        p.value = value;
+        let q = p.quote.as_mut().unwrap();
+        q.nav = nav;
+        q.peak.as_mut().unwrap().nav = peak;
+    }
+    for i in [cap, tie] {
+        let expected = i.calculate(today()).unwrap();
+        let s = i.simulate(today(), &[shock("海の株式", 0)]).unwrap();
+        assert_eq!(s.loss_yen, 0);
+        assert_eq!(s.current, s.simulated);
+        assert_eq!(s.simulated.report.as_ref(), Some(&expected));
+        assert_eq!(
+            expected.rows.iter().map(|r| r.target).sum::<u64>(),
+            expected.total
+        );
+        assert_eq!(expected.rows.iter().map(|r| r.trade).sum::<i64>(), 0);
+    }
+}
