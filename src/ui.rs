@@ -2253,12 +2253,12 @@ impl Render for Dashboard {
             .when(focus_navigation || editing, |d| d
                 .on_action(cx.listener(|s,_:&crate::field::Tab,w,cx|{
                     w.focus_next(cx);
-                    s.form.reveal_focus(w,cx);
+                    if matches!(s.page,Page::Start) { s.state.dashboard_scroll.set_offset(Default::default()); } else {s.form.reveal_focus(w,cx);}
                     cx.notify();
                 }))
                 .on_action(cx.listener(|s,_:&crate::field::Prev,w,cx|{
                     w.focus_prev(cx);
-                    s.form.reveal_focus(w,cx);
+                    if matches!(s.page,Page::Start) { s.state.dashboard_scroll.set_offset(Default::default()); } else {s.form.reveal_focus(w,cx);}
                     cx.notify();
                 })))
             .capture_any_mouse_down(cx.listener(|s,e: &gpui::MouseDownEvent,_,_| { if e.button == gpui::MouseButton::Left {s.state.mouse_down=true;} }))

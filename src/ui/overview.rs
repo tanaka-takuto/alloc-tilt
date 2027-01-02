@@ -462,6 +462,13 @@ fn trend_keeps_missing_valuations_and_excludes_settings(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     view.read_with(cx, |s, _| assert!(s.state.reduce_motion));
     for k in ["tab", "tab", "tab", "tab", "tab", "tab", "enter"] {
+        if k == "enter" {
+            let button = cx.debug_bounds("リバランスへ →").unwrap();
+            view.read_with(cx, |s, _| {
+                let bounds = s.state.dashboard_scroll.bounds();
+                assert!(button.top() >= bounds.top() && button.bottom() <= bounds.bottom());
+            });
+        }
         cx.simulate_keystrokes(k);
         cx.run_until_parked();
     }
