@@ -4,6 +4,16 @@ use num_traits::ToPrimitive;
 
 impl Plan {
     pub fn validate_schedule(&self) -> Result<()> {
+        ensure!(
+            self.assets
+                .iter()
+                .all(|a| a.base_bp <= a.cap_bp && a.cap_bp <= FULL),
+            "基本配分と上限を確認してください"
+        );
+        ensure!(
+            self.assets.iter().map(|a| a.base_bp).sum::<u64>() == FULL,
+            "基本配分の合計を100%にしてください"
+        );
         let Some(s) = &self.schedule else {
             return Ok(());
         };
@@ -75,6 +85,12 @@ impl Plan {
         let r = weight(total - anchors[left]);
         (0..self.assets.len())
             .map(|i| &l * self.allocation_at(left, i) + &r * self.allocation_at(right, i))
+            .collect()
+    }
+    pub fn positive_bases(&self, total: u64) -> Vec<bool> {
+        self.base_weights(total)
+            .iter()
+            .map(|v| v.bits() > 0)
             .collect()
     }
     pub fn base_bps(&self, total: u64) -> Vec<u64> {

@@ -37,6 +37,9 @@ struct Session {
     original: Vec<String>,
     conflict: bool,
     validating: bool,
+    validating_allocation: bool,
+    focus_amount: Option<usize>,
+    viewport: Option<gpui::Size<gpui::Pixels>>,
     discard: bool,
     read_failed: bool,
     showing_curves: bool,
@@ -86,6 +89,20 @@ fn money(n: u64) -> String {
     }
     out + " 円"
 }
+fn asset_label(index: usize, name: &str) -> String {
+    if index == 0 || name == format!("資産 {index}") {
+        name.to_owned()
+    } else {
+        format!("資産 {index}　{name}")
+    }
+}
+fn base_label(bp: u64, positive: bool) -> String {
+    if bp == 0 && positive {
+        "0.01%未満".into()
+    } else {
+        format!("{}%", percent(bp))
+    }
+}
 fn schedule_view(plan: &Plan, total: Option<u64>, report: Option<&Report>) -> Div {
     let anchors = plan.anchors();
     let max = anchors
@@ -95,7 +112,7 @@ fn schedule_view(plan: &Plan, total: Option<u64>, report: Option<&Report>) -> Di
         .max(total.unwrap_or_default())
         .max(1);
     let mut view = card().child(title("総資産と基本配分"));
-    let current = total.map(|v| plan.base_bps(v));
+    let current = total.map(|v| (plan.base_bps(v), plan.positive_bases(v)));
     let range = total.map(|v| {
         let right = anchors.partition_point(|a| *a <= v);
         if right == 0 || right == anchors.len() || anchors[right - 1] == v {
@@ -124,8 +141,8 @@ fn schedule_view(plan: &Plan, total: Option<u64>, report: Option<&Report>) -> Di
         money(max)
     )));
     for (n, a) in plan.assets.iter().enumerate() {
-        let mut row = line().child(title(a.name.clone()));
-        if let (Some((l, r)), Some(bases)) = (range, &current) {
+        let mut row = line().child(title(asset_label(n, &a.name)).min_w_0().max_w_full());
+        if let (Some((l, r)), Some((bases, positive))) = (range, &current) {
             if l != r {
                 row = row.child(muted(format!(
                     "両端 {}% → {}%",
@@ -133,7 +150,7 @@ fn schedule_view(plan: &Plan, total: Option<u64>, report: Option<&Report>) -> Di
                     percent(plan.allocation_at(r, n))
                 )));
             }
-            row = row.child(format!("基本 {}%", percent(bases[n])));
+            row = row.child(format!("基本 {}", base_label(bases[n], positive[n])));
             if let Some(report) = report {
                 let target = &report.rows[n];
                 row = row.child(format!(
@@ -191,6 +208,7 @@ fn button(
                 }
                 this.error.clear();
                 this.state.validating = false;
+                this.state.validating_allocation = false;
                 // Buttons can leave the name field focused even after closing the quote editor.
                 if matches!(this.page, Page::Holdings) {
                     for row in &mut this.form.products {
@@ -200,6 +218,8 @@ fn button(
                 let previous = std::mem::discriminant(&this.page);
                 if let Err(e) = action(this, cx) {
                     this.error = format!("{e:#}")
+                } else if let Some(index) = this.state.focus_amount {
+                    this.form.focus_amount(index, window, cx);
                 } else if previous != std::mem::discriminant(&this.page)
                     && (matches!(this.page, Page::Edit)
                         || matches!(this.page, Page::Holdings) && this.has_assets(cx))
@@ -272,12 +292,17 @@ impl Dashboard {
     fn allocation_panel(&self, cx: &App, report: Option<&Report>, compact: bool) -> Div {
         let mut allocations = self.form.allocations(cx);
         let mut heading = "基本配分";
+        let mut positive = vec![false; allocations.len()];
+        for (n, (name, _)) in allocations.iter_mut().enumerate() {
+            *name = asset_label(n, name);
+        }
         if self.form.first.is_some() {
             heading = "最初の基本配分";
             if let (Some(total), Ok(i)) = (self.form.draft_total(cx), self.form.allocation(cx))
                 && i.evaluate(today()).is_ok()
             {
                 heading = "総資産に応じた基本配分";
+                positive = i.plan.positive_bases(total);
                 for ((_, base), v) in allocations.iter_mut().zip(i.plan.base_bps(total)) {
                     *base = Some(v);
                 }
@@ -297,11 +322,11 @@ impl Dashboard {
                 .id("compact-allocation")
                 .overflow_y_scroll()
                 .min_h_0();
-            for (name, bp) in allocations {
+            for (n, (name, bp)) in allocations.into_iter().enumerate() {
                 let pct = bp
-                    .map(|v| format!("{}%", percent(v)))
+                    .map(|v| base_label(v, positive[n]))
                     .unwrap_or_else(|| "未確定".into());
-                list = list.child(div().child(format!("{name} {pct}")))
+                list = list.child(div().min_w_0().max_w_full().child(format!("{name} {pct}")))
             }
             return stack()
                 .bg(rgb(0xeaf1f2))
@@ -323,7 +348,7 @@ impl Dashboard {
             .overflow_y_scroll();
         for (n, (name, bp)) in allocations.into_iter().enumerate() {
             let label = bp
-                .map(|v| format!("{}%", percent(v)))
+                .map(|v| base_label(v, positive[n]))
                 .unwrap_or_else(|| "未確定".into());
             let mut row = div()
                 .flex()
@@ -562,6 +587,7 @@ impl Dashboard {
                     ))
                     .child(line().child(button("金額別の配分を設定", cx, |s, cx| {
                         s.form.add_point(cx);
+                        s.state.focus_amount = Some(0);
                         s.form.scroll.set_offset(Default::default());
                         Ok(())
                     }))),
@@ -570,11 +596,12 @@ impl Dashboard {
         let names = self.form.allocations(cx);
         for (n, p) in self.form.points.iter().enumerate() {
             let mut ratios = line();
-            for ((name, _), f) in names.iter().zip(&p.ratios) {
+            for (index, ((name, _), f)) in names.iter().zip(&p.ratios).enumerate() {
                 ratios = ratios.child(
                     stack()
                         .gap_1()
-                        .child(name.clone())
+                        .w(px(232.))
+                        .child(div().w_full().child(asset_label(index, name)))
                         .child(f.render(&self.form.scroll, ["配分（%）"])),
                 );
             }
@@ -586,6 +613,7 @@ impl Dashboard {
         }
         view = view.child(line().child(button("＋ 設定額を追加", cx, |s, cx| {
             s.form.add_point(cx);
+            s.state.focus_amount = Some(s.form.points.len());
             Ok(())
         })));
         match self.form.allocation(cx).and_then(|i| {
@@ -857,7 +885,13 @@ fn allocation_summary(input: &Input) -> Div {
         view = view
             .child(muted(format!("総資産　確認日 {}", input.data.date)))
             .child(title(money(total)));
-        for ((name, value, bp, base), a) in input.balances().into_iter().zip(&input.plan.assets) {
+        let positive = input.plan.positive_bases(total);
+        for (n, ((name, value, bp, base), a)) in input
+            .balances()
+            .into_iter()
+            .zip(&input.plan.assets)
+            .enumerate()
+        {
             view = view
                 .child(
                     line()
@@ -867,7 +901,11 @@ fn allocation_summary(input: &Input) -> Div {
                         .child(if total == 0 {
                             format!("現在 —　基本 {}%", percent(base))
                         } else {
-                            format!("現在 {}%　基本 {}%", percent(bp), percent(base))
+                            format!(
+                                "現在 {}%　基本 {}",
+                                percent(bp),
+                                base_label(base, positive[n])
+                            )
                         }),
                 )
                 .when(a.minimum_yen > 0, |d| {
@@ -905,6 +943,16 @@ fn allocation_summary(input: &Input) -> Div {
     }
     view
 }
+fn composition(value: u64, subtotal: u64) -> Option<String> {
+    (subtotal > 0).then(|| format!("構成 {:.2}%", 100. * value as f64 / subtotal as f64))
+}
+#[test]
+fn composition_requires_a_positive_subtotal() {
+    assert_eq!(composition(0, 0), None);
+    assert_eq!(composition(0, 1).as_deref(), Some("構成 0.00%"));
+    assert_eq!(composition(1, 4).as_deref(), Some("構成 25.00%"));
+}
+
 fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div {
     let mut body = stack();
     if i.plan.strategy != Strategy::Weighted || i.unavailable(today()).is_some() {
@@ -1005,11 +1053,13 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
     }
     body = body.child(title("目標の内訳"));
     let current = i.current();
-    for (a, row) in i
+    let positive = i.plan.positive_bases(r.total);
+    for (n, (a, row)) in i
         .plan
         .assets
         .iter()
         .zip(&r.rows)
+        .enumerate()
         .cycle()
         .skip(1)
         .take(r.rows.len())
@@ -1019,11 +1069,15 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
             .pb_3()
             .border_b_1()
             .border_color(rgb(0xdbe5e5))
-            .child(line().child(title(a.name.clone())).child(format!(
-                "基本 {}%　{}",
-                percent(row.base_bp),
-                crate::chart::cap_text(a.cap_bp, row)
-            )));
+            .child(
+                line()
+                    .child(title(asset_label(n, &a.name)).min_w_0().max_w_full())
+                    .child(format!(
+                        "基本 {}　{}",
+                        base_label(row.base_bp, positive[n]),
+                        crate::chart::cap_text(a.cap_bp, row)
+                    )),
+            );
         if a.name != CASH {
             block = if row.value == 0 && i.plan.schedule.is_some() {
                 block.child(format!(
@@ -1096,10 +1150,9 @@ fn detail(i: &Input, r: &Report, narrow: bool, previous: Option<&Input>) -> Div 
                                             as u64
                                     )
                                 )))
-                                .child(muted(format!(
-                                    "構成 {:.2}%",
-                                    100. * pos.value as f64 / row.value as f64
-                                ))),
+                                .when_some(composition(pos.value, row.value), |d, label| {
+                                    d.child(muted(label))
+                                }),
                         )
                     }
                 }
@@ -1166,6 +1219,7 @@ impl Dashboard {
     fn navigate(&mut self, n: usize, cx: &mut App) {
         self.error.clear();
         self.state.validating = false;
+        self.state.validating_allocation = false;
         self.state.discard = false;
         self.state.read_failed = false;
         if !self.state.path.as_os_str().is_empty()
@@ -1434,7 +1488,15 @@ impl Render for Dashboard {
         let editing = matches!(self.page, Page::Edit | Page::Holdings);
         let preview = if editing && !self.state.read_failed {
             let result = self.draft(cx);
-            if self.state.validating && !self.state.read_failed {
+            if self.state.validating_allocation {
+                self.error = self
+                    .form
+                    .allocation(cx)
+                    .and_then(|i| i.evaluate(today()))
+                    .err()
+                    .map(|e| format!("{e:#}"))
+                    .unwrap_or_default();
+            } else if self.state.validating && !self.state.read_failed {
                 self.error = result
                     .as_ref()
                     .err()
@@ -1451,8 +1513,16 @@ impl Render for Dashboard {
             None
         };
         let showing_curves = matches!(self.page, Page::Edit) && preview.is_some();
+        let resized = self
+            .state
+            .viewport
+            .replace(window.viewport_size())
+            .is_some_and(|v| v != window.viewport_size());
+        let added = self.state.focus_amount.take().is_some();
         if editing
-            && (showing_curves != self.state.showing_curves
+            && (added
+                || resized
+                || showing_curves != self.state.showing_curves
                 || constraint_error != self.state.constraint_warning)
         {
             // Charts and wrapping warnings can move the focused field out of view.
@@ -1616,7 +1686,10 @@ impl Render for Dashboard {
                         |d| {
                             d.child(button("配分だけ保存", cx, |s, cx| {
                                 anyhow::ensure!(!s.state.conflict, DRAFT_CONFLICT);
+                                s.state.validating_allocation = true;
                                 let input = s.form.allocation(cx)?;
+                                input.evaluate(today())?;
+                                s.state.validating_allocation = false;
                                 let result = s
                                     .current_store()
                                     .and_then(|store| store.save(s.history.last(), input));
@@ -1878,6 +1951,82 @@ impl Render for Dashboard {
     }
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn added_amount_receives_input_and_stays_visible(cx: &mut gpui::TestAppContext) {
+    for (width, height) in [(1100., 780.), (640., 600.)] {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            crate::field::bind(cx);
+            let mut i = sample();
+            i.plan.products.clear();
+            i.data = Data::absent();
+            Dashboard {
+                form: Form::new(Some(&i), cx),
+                history: vec![],
+                page: Page::Edit,
+                error: String::new(),
+                state: Session::default(),
+            }
+        });
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.run_until_parked();
+        let click_scrolled = |cx: &mut gpui::VisualTestContext, label: &'static str| {
+            let center = cx.debug_bounds(label).unwrap().center();
+            view.update(cx, |s, cx| {
+                let scroll = &s.form.scroll;
+                scroll.set_offset(
+                    scroll.offset() + gpui::point(px(0.), scroll.bounds().center().y - center.y),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let p = cx.debug_bounds(label).unwrap().center();
+            cx.simulate_click(p, Default::default());
+            cx.run_until_parked();
+        };
+        click_scrolled(cx, "金額別の配分を設定");
+        cx.simulate_input("500000");
+        cx.run_until_parked();
+        click_scrolled(cx, "＋ 設定額を追加");
+        cx.simulate_input("1");
+        cx.run_until_parked();
+        view.read_with(cx, |s, cx| {
+            assert_eq!(s.form.first.as_ref().unwrap().text(0, cx), "500000");
+            assert_eq!(s.form.points[0].amount.text(0, cx), "1");
+            assert!(
+                s.form
+                    .scroll
+                    .bounds()
+                    .contains(&s.form.last_amount_bounds(cx).center())
+            );
+        });
+        cx.simulate_resize(gpui::size(px(640.), px(600.)));
+        cx.run_until_parked();
+        view.read_with(cx, |s, cx| {
+            assert!(
+                s.form
+                    .scroll
+                    .bounds()
+                    .contains(&s.form.last_amount_bounds(cx).center())
+            )
+        });
+        let save = cx.debug_bounds("配分だけ保存").unwrap().center();
+        cx.simulate_click(save, Default::default());
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| {
+            assert!(s.error.contains("設定 2"), "{}", s.error)
+        });
+        cx.simulate_input("0000000");
+        cx.run_until_parked();
+        view.read_with(cx, |s, cx| {
+            assert!(s.error.is_empty(), "{}", s.error);
+            assert_eq!(
+                s.form.allocation(cx).unwrap().plan.anchors(),
+                [500000, 10000000]
+            );
+        });
+    }
+}
 #[cfg(test)]
 #[gpui::test]
 fn schedule_editor_preserves_drafts(cx: &mut gpui::TestAppContext) {

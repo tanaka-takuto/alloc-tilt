@@ -441,10 +441,6 @@ impl Input {
             },
             "現金と各資産の市場データを過不足なく登録してください"
         );
-        ensure!(
-            rows.iter().map(|r| r.base_bp).sum::<u64>() == FULL,
-            "基本配分の合計を100%にしてください"
-        );
         plan.validate_schedule()?;
         if allocation_only {
             return Ok(None);

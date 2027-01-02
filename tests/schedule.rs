@@ -127,6 +127,26 @@ fn applies_drawdown_and_bounds_after_mixing() {
     );
 }
 #[test]
+fn invalid_first_and_impossible_yen_have_no_curve() {
+    let mut i = scheduled();
+    for a in &mut i.plan.assets {
+        a.base_bp = 0;
+    }
+    assert!(i.plan.validate_schedule().is_err());
+    assert!(Curve::new(&i, 1).is_none());
+    i.plan.schedule.as_mut().unwrap().points.clear();
+    for (a, bp) in i.plan.assets.iter_mut().zip([5000, 5000, 0]) {
+        a.base_bp = bp;
+        a.cap_bp = bp;
+    }
+    i.data.cash = 0;
+    i.data.positions[0].value = 1;
+    i.data.positions[1].value = 0;
+    assert!(i.unavailable(today()).unwrap().contains("1円分不足"));
+    assert!(i.evaluate(today()).unwrap().is_none());
+    assert!(Curve::new(&i, 1).is_none());
+}
+#[test]
 fn validates_every_anchor_even_without_holdings() {
     let mut i = scheduled();
     i.data = Data::absent();

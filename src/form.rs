@@ -240,6 +240,14 @@ pub struct Form {
     pub products: Vec<Fields<7>>,
 }
 impl Form {
+    pub fn focus_amount(&self, index: usize, w: &mut gpui::Window, cx: &mut App) {
+        let amount = if index == 0 {
+            self.first.as_ref().unwrap()
+        } else {
+            &self.points[index - 1].amount
+        };
+        w.focus(&amount.inputs[0].read(cx).focus_handle(cx), cx);
+    }
     pub fn focus_first(&self, holdings: bool, w: &mut gpui::Window, cx: &mut App) {
         let focus = self.account.inputs[if holdings { 0 } else { 3 }]
             .read(cx)
@@ -704,6 +712,13 @@ fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
 }
 
 impl Form {
+    #[cfg(test)]
+    pub fn last_amount_bounds(&self, cx: &App) -> gpui::Bounds<gpui::Pixels> {
+        self.points.last().unwrap().amount.inputs[0]
+            .read(cx)
+            .last_bounds
+            .unwrap()
+    }
     #[cfg(test)]
     pub fn asset_minimum_bounds(&self, n: usize, cx: &App) -> gpui::Bounds<gpui::Pixels> {
         self.assets[n].inputs[3].read(cx).last_bounds.unwrap()

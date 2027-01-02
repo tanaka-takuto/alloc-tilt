@@ -165,12 +165,13 @@ impl Curve {
         if input.plan.strategy.legacy() || index == 0 {
             return None;
         }
-        let bases = input.plan.curve_bases(input.total()?);
+        input.plan.validate_schedule().ok()?;
+        let total = input.total()?;
+        if total == 0 || input.plan.constraint_error(total).is_some() {
+            return None;
+        }
+        let bases = input.plan.curve_bases(total);
         let mut limits = if input.plan.has_minimum() {
-            let total = input.total()?;
-            if total == 0 || input.plan.constraint_error(total).is_some() {
-                return None;
-            }
             let a = input.plan.assets.get(index)?;
             Some(Limits {
                 total,
