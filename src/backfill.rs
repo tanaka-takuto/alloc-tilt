@@ -91,7 +91,7 @@ fn aggregate(asset: &str) -> bool {
             .chars()
             .filter(|c| c.is_alphanumeric())
             .collect();
-        if aggregate_word(&compact) {
+        if aggregate_word(&compact, part.len() == lower.len()) {
             return true;
         }
     }
@@ -100,26 +100,33 @@ fn aggregate(asset: &str) -> bool {
         .any(|word| word == "計")
 }
 
-fn aggregate_word(name: &str) -> bool {
-    // Keep 計画 and market-cap weighting intact when scanning a compound
-    // heading. Qualifiers may occur on either side of an accounting term.
-    if name.match_indices("総額").any(|(i, term)| {
-        let after = &name[i + term.len()..];
-        !name[..i].ends_with("時価")
-            || ![
-                "加重",
-                "上位",
-                "下位",
-                "別",
-                "順",
-                "比率",
-                "連動",
-                "ウェイト",
-                "ランキング",
-            ]
-            .iter()
-            .any(|s| after.starts_with(s))
-    }) {
+fn aggregate_word(name: &str, whole_label: bool) -> bool {
+    // A market-cap index may specify its weighting or rank in parentheses.
+    // Inspect that qualifier together with the label, not in isolation.
+    if whole_label
+        && name.match_indices("総額").any(|(i, term)| {
+            let after = &name[i + term.len()..];
+            !name[..i].ends_with("時価")
+                || ![
+                    "加重",
+                    "上位",
+                    "下位",
+                    "別",
+                    "順",
+                    "比",
+                    "連動",
+                    "ウェイト",
+                    "ウエイト",
+                    "ランキング",
+                    "指数",
+                    "重み",
+                    "規模",
+                    "方式",
+                ]
+                .iter()
+                .any(|s| after.starts_with(s))
+        })
+    {
         return true;
     }
     if [
@@ -139,16 +146,6 @@ fn aggregate_word(name: &str) -> bool {
         "金額計",
         "grandtotal",
         "subtotal",
-        "totalasset",
-        "assetstotal",
-        "assettotal",
-        "totalbalance",
-        "totalportfolio",
-        "totalvalue",
-        "totalamount",
-        "totaljpy",
-        "totalyen",
-        "totalusd",
         "portfoliovalue",
     ]
     .iter()
@@ -156,12 +153,33 @@ fn aggregate_word(name: &str) -> bool {
     {
         return true;
     }
-    // A standalone Total is reserved. Total Return and Total Stock Market
-    // are valid names; a following word alone does not make them aggregates.
-    matches!(name, "計" | "total")
-        || name
-            .strip_prefix("total")
-            .is_some_and(|rest| rest.starts_with(|c: char| !c.is_ascii()))
+    if name.starts_with('計') && (!name.starts_with("計画") || name.starts_with("計画面"))
+        || ["円計", "jpy計", "usd計", "yen計"]
+            .iter()
+            .any(|unit| name.contains(unit))
+    {
+        return true;
+    }
+    // Detect a total before or after currency and portfolio qualifiers.
+    // Keep established fund terms together, checking every occurrence
+    // so that even "Total Return – Total" is still an aggregate.
+    name.match_indices("total").any(|(i, term)| {
+        let after = &name[i + term.len()..];
+        ![
+            "return",
+            "stockmarket",
+            "bondmarket",
+            "marketindex",
+            "marketetf",
+            "usstock",
+            "usbond",
+            "international",
+            "worldstock",
+            "energies",
+        ]
+        .iter()
+        .any(|s| after.starts_with(s))
+    })
 }
 fn amount(text: &str) -> Result<Option<u64>> {
     if text.is_empty() {
