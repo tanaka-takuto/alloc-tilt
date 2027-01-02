@@ -1,6 +1,58 @@
 use super::*;
 use crate::form::{Fields, Hint};
 
+#[derive(IntoElement)]
+struct Control(
+    SharedString,
+    gpui::Stateful<Div>,
+    gpui::WeakEntity<Dashboard>,
+);
+impl RenderOnce for Control {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = w.use_keyed_state(format!("hold-control-{}", self.0), cx, |_, cx| {
+            (
+                cx.focus_handle().tab_stop(true),
+                std::cell::Cell::new(false),
+            )
+        });
+        let (focus, was) = state.read(cx);
+        let focused = focus.is_focused(w);
+        let reveal = !was.replace(focused) && focused;
+        div()
+            .max_w_full()
+            .child(
+                self.1
+                    .track_focus(focus)
+                    .focus_visible(|d| d.bg(rgb(0x214978)).text_color(rgb(0xffffff))),
+            )
+            .when(reveal, |d| {
+                d.on_children_prepainted(move |bounds, w, cx| {
+                    let Some(b) = bounds.first() else { return };
+                    let Some(view) = self.2.upgrade() else { return };
+                    let scroll = view.read(cx).form.scroll.clone();
+                    let viewport = scroll.bounds();
+                    let dy = (viewport.top() + px(10.) - b.top()).max(px(0.))
+                        + (viewport.bottom() - px(10.) - b.bottom()).min(px(0.));
+                    if dy != px(0.) {
+                        w.on_next_frame(move |w, _| {
+                            scroll.set_offset(scroll.offset() + gpui::point(px(0.), dy));
+                            w.refresh()
+                        });
+                        w.request_animation_frame()
+                    }
+                })
+            })
+    }
+}
+fn control(
+    label: impl Into<SharedString>,
+    cx: &mut Context<Dashboard>,
+    action: impl Fn(&mut Dashboard, &mut Context<Dashboard>) -> Result<()> + 'static,
+) -> Control {
+    let label = label.into();
+    Control(label.clone(), button(label, cx, action), cx.weak_entity())
+}
+
 fn sprout(color: u32) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},
@@ -90,6 +142,8 @@ fn enter_follows_visible_amounts_and_respects_composition(cx: &mut gpui::TestApp
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
     }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     cx.simulate_input("77");
     cx.run_until_parked();
     view.read_with(cx, |s, cx| {
@@ -101,6 +155,97 @@ fn enter_follows_visible_amounts_and_respects_composition(cx: &mut gpui::TestApp
                 .bounds()
                 .contains(&p.inputs[1].read(cx).last_bounds.unwrap().center())
         );
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn price_review_opens_the_changed_field_in_small_windows(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        let mut input = sample();
+        let entry = |revision: usize, input: Input| Entry {
+            checksum: revision.to_string(),
+            snapshot: Snapshot {
+                version: 4,
+                revision,
+                previous: String::new(),
+                as_of: today().to_string(),
+                saved_at: 0,
+                report: None,
+                input,
+            },
+        };
+        let first = entry(1, input.clone());
+        input.data.positions[0].quote.as_mut().unwrap().nav = 11000;
+        let form = Form::new(Some(&input), cx);
+        let original = form.values(cx);
+        Dashboard {
+            history: vec![first, entry(2, input)],
+            form,
+            page: Page::Holdings,
+            error: String::new(),
+            state: Session {
+                original,
+                ..Default::default()
+            },
+        }
+    });
+    cx.simulate_resize(gpui::size(px(640.), px(600.)));
+    cx.run_until_parked();
+    let b = cx
+        .debug_bounds("変更 基準価額 1・海の株式ファンド")
+        .unwrap();
+    cx.simulate_click(b.center(), Default::default());
+    cx.run_until_parked();
+    cx.simulate_input("9876");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        let p = &s.form.products[0];
+        assert!(p.expanded);
+        assert_eq!(p.text(2, cx), "9876");
+        assert_eq!(p.text(1, cx), "500000");
+        assert!(
+            s.form
+                .scroll
+                .bounds()
+                .contains(&p.inputs[2].read(cx).last_bounds.unwrap().center())
+        );
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn add_by_keyboard(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        crate::field::bind(cx);
+        let mut form = Form::new(Some(&sample()), cx);
+        form.products.clear();
+        let original = form.values(cx);
+        Dashboard {
+            history: vec![],
+            form,
+            page: Page::Start,
+            error: String::new(),
+            state: Session {
+                original,
+                ..Default::default()
+            },
+        }
+    });
+    cx.simulate_resize(gpui::size(px(640.), px(600.)));
+    for k in ["cmd-3", "tab", "tab", "tab", "enter"] {
+        cx.simulate_keystrokes(k);
+        cx.run_until_parked();
+    }
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+    cx.simulate_input("テスト商品");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        assert_eq!(s.form.products[0].text(0, cx), "テスト商品")
     });
 }
 
@@ -149,7 +294,7 @@ fn price_line(q: &Quote, color: u32) -> Div {
                 )
             })
             .when(!p.date.is_empty(), |d| {
-                d.child(div().text_xs().child(p.date.clone()))
+                d.child(div().text_xs().child(format!("最高値日 {}", p.date)))
             });
     } else {
         row = row.child("最高値は未登録")
@@ -158,6 +303,26 @@ fn price_line(q: &Quote, color: u32) -> Div {
 }
 
 impl Dashboard {
+    pub(super) fn product_error(&self, n: usize, cx: &App) -> Option<String> {
+        let p = self.form.products.get(n)?;
+        let name = p.text(0, cx);
+        if name.trim().is_empty() {
+            return Some("商品名を入力してください".into());
+        }
+        if self
+            .form
+            .products
+            .iter()
+            .enumerate()
+            .any(|(j, p)| j != n && name_key(&p.text(0, cx)) == name_key(&name))
+        {
+            return Some("同じ商品名がすでにあります".into());
+        }
+        if p.creating && !p.text(1, cx).parse::<u64>().is_ok_and(|v| v <= MAX) {
+            return Some("評価額を入力してください".into());
+        }
+        None
+    }
     pub(super) fn peak_updates(&self, cx: &App) -> Vec<String> {
         self.form
             .products
@@ -228,6 +393,27 @@ impl Dashboard {
         } else if previous.is_some() {
             head = head.child(muted("新規"))
         }
+        if let (Some(old), Some(q)) = (old, price)
+            && old.quote.as_ref() != Some(q)
+            && let Some(prev) = &old.quote
+        {
+            if prev.date != q.date {
+                head = head.child(muted(format!("価格日 {} → {}", prev.date, q.date)))
+            }
+            if prev.peak != q.peak {
+                let label = |p: &Option<Peak>| {
+                    p.as_ref().map_or_else(
+                        || "未登録".to_string(),
+                        |p| format!("{} {}", money(p.nav), p.date),
+                    )
+                };
+                head = head.child(muted(format!(
+                    "最高値 {} → {}",
+                    label(&prev.peak),
+                    label(&q.peak)
+                )));
+            }
+        }
         let amount = stack()
             .gap_1()
             .w(px(232.))
@@ -282,7 +468,7 @@ impl Dashboard {
                 d.child(
                     div()
                         .debug_selector(|| format!("価格操作 {k}"))
-                        .child(button(
+                        .child(control(
                             if f.expanded {
                                 "閉じる"
                             } else if price.is_none() {
@@ -294,7 +480,7 @@ impl Dashboard {
                             move |s, _| {
                                 let p = &mut s.form.products[n];
                                 p.expanded = !p.expanded;
-                                s.state.refocus = !p.expanded;
+                                s.state.focus_product = Some((n, if p.expanded { 2 } else { 1 }));
                                 Ok(())
                             },
                         )),
@@ -303,7 +489,7 @@ impl Dashboard {
             .child(
                 div()
                     .debug_selector(|| format!("設定操作 {k}"))
-                    .child(button(
+                    .child(control(
                         if f.creating {
                             "追加を完了"
                         } else if f.managing {
@@ -313,33 +499,31 @@ impl Dashboard {
                         },
                         cx,
                         move |s, cx| {
+                            if s.form.products[n].managing
+                                && let Some(msg) = s.product_error(n, cx)
+                            {
+                                s.state.product_validation = Some(n);
+                                anyhow::bail!(msg)
+                            }
                             let p = &mut s.form.products[n];
-                            anyhow::ensure!(
-                                !p.managing || !p.text(0, cx).trim().is_empty(),
-                                "商品名を入力してください"
-                            );
-                            anyhow::ensure!(
-                                !p.creating || p.text(1, cx).parse::<u64>().is_ok_and(|v| v <= MAX),
-                                "評価額を入力してください"
-                            );
                             p.creating = false;
                             p.managing = !p.managing;
                             p.picking = false;
                             p.removing = false;
-                            s.state.refocus = true;
+                            s.state.focus_product = Some((n, usize::from(!p.managing)));
                             Ok(())
                         },
                     )),
             );
         if f.creating {
-            tools = tools.child(button("追加をやめる", cx, move |s, _| {
+            tools = tools.child(control("追加をやめる", cx, move |s, _| {
                 s.form.products.remove(n);
                 s.state.refocus = true;
                 Ok(())
             }));
         } else if f.managing {
             tools = tools
-                .child(button(
+                .child(control(
                     format!("商品 {k} の所属を変更"),
                     cx,
                     move |s, _| {
@@ -349,7 +533,7 @@ impl Dashboard {
                         Ok(())
                     },
                 ))
-                .child(button(
+                .child(control(
                     format!("商品 {k} を外す…"),
                     cx,
                     move |s, _| {
@@ -360,7 +544,7 @@ impl Dashboard {
                     },
                 ));
             if f.removing {
-                tools = tools.child(button(
+                tools = tools.child(control(
                     format!("商品 {k} の削除を確定"),
                     cx,
                     move |s, _| {
@@ -375,7 +559,7 @@ impl Dashboard {
                     let target = b.id();
                     let name = b.text(0, cx);
                     if !name.trim().is_empty() {
-                        tools = tools.child(button(
+                        tools = tools.child(control(
                             format!("資産 {}　{name}", j + 1),
                             cx,
                             move |s, _| {
@@ -393,7 +577,7 @@ impl Dashboard {
             row = row.child(
                 line()
                     .child(format!("「{}」の価格を引き継ぎますか？", f.price_owner))
-                    .child(button(
+                    .child(control(
                         "同じ商品として引き継ぐ",
                         cx,
                         move |s, cx| {
@@ -402,7 +586,7 @@ impl Dashboard {
                             Ok(())
                         },
                     ))
-                    .child(button("価格欄を空にする", cx, move |s, cx| {
+                    .child(control("価格欄を空にする", cx, move |s, cx| {
                         s.form.products[n].clear_quote(cx);
                         s.state.refocus = true;
                         Ok(())
@@ -410,7 +594,7 @@ impl Dashboard {
             )
         }
         if f.expanded || price.is_some_and(|q| update_label(f, q, cx).is_some()) {
-            tools = tools.child(button("価格を元に戻す", cx, move |s, cx| {
+            tools = tools.child(control("価格を元に戻す", cx, move |s, cx| {
                 s.form.products[n].reset_quote(cx);
                 s.state.refocus = true;
                 Ok(())
@@ -450,7 +634,7 @@ impl Dashboard {
                 }
                 if q.date != day {
                     let nav = q.nav;
-                    editor = editor.child(line().child(button(
+                    editor = editor.child(line().child(control(
                         format!("{day} の同額を確認"),
                         cx,
                         move |s, _| {
@@ -470,7 +654,7 @@ impl Dashboard {
             return stack()
                 .child(sprout(graphs::color(1)))
                 .child(title("先に資産を設定してください"))
-                .child(line().child(button(
+                .child(line().child(control(
                     "アセットアロケーション設定へ",
                     cx,
                     |s, cx| {
@@ -493,43 +677,91 @@ impl Dashboard {
             ))
             .child(
                 line()
-                    .child(button("今日にする", cx, |s, cx| {
+                    .child(control("今日にする", cx, |s, cx| {
                         s.form.account.inputs[1] = crate::field::field(today().to_string(), cx);
                         Ok(())
                     }))
                     .child(muted(self.form.balance_source(cx))),
             );
         if let Some(old) = &previous {
+            let latest = &self.history.last().unwrap().snapshot.input.data;
+            let cash = self.form.account.text(0, cx).parse::<u64>().ok();
+            if cash != Some(latest.cash) || cash != Some(old.data.cash) {
+                view = view.child(muted(format!(
+                    "現金　前回 {}　保存済み {}",
+                    money(old.data.cash),
+                    money(latest.cash)
+                )));
+            }
             let mut changes = vec![];
-            for (n, p) in self.form.products.iter().enumerate() {
+            for (n, p) in self
+                .form
+                .products
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| !p.creating)
+            {
                 let name = p.text(0, cx);
-                let q = p.quote(&self.form.account.text(1, cx), cx);
+                let value = p.text(1, cx).parse::<u64>().ok();
+                let quote = p.quote(&self.form.account.text(1, cx), cx);
+                let q = quote.as_ref().ok().and_then(Option::as_ref);
                 let before = old.data.positions.iter().find(|v| v.product == name);
-                let check = q.as_ref().map_or(true, |q| {
-                    q.as_ref().is_none_or(|q| {
-                        q.peak.is_none() || q.date < (today() - time::Duration::days(7)).to_string()
-                    })
-                });
-                let edited = self.history.last().is_some_and(|e| {
-                    e.snapshot
-                        .input
-                        .data
-                        .positions
-                        .iter()
-                        .find(|p| p.product == name)
-                        .is_some_and(|v| {
-                            Some(v.value) != p.text(1, cx).parse().ok()
-                                || q.as_ref().ok() != Some(&v.quote)
-                        })
-                });
-                if check
-                    || edited
-                    || before.is_none_or(|v| {
-                        Some(v.value) != p.text(1, cx).parse().ok()
-                            || q.as_ref().ok() != Some(&v.quote)
-                    })
-                {
-                    changes.push((!check, n, name, edited))
+                let saved = latest.positions.iter().find(|v| v.product == name);
+                let mut short = name.clone();
+                if name.chars().count() > 14 {
+                    short = format!(
+                        "{}…{}",
+                        name.chars().take(7).collect::<String>(),
+                        name.chars()
+                            .skip(name.chars().count() - 6)
+                            .collect::<String>()
+                    );
+                }
+                let mut add = |field, kind: &str, check, edited| {
+                    let status = if check {
+                        "要確認"
+                    } else if edited {
+                        "編集中"
+                    } else {
+                        "変更"
+                    };
+                    changes.push((
+                        !check,
+                        n,
+                        field,
+                        format!("{status} {kind} {}・{short}", n + 1),
+                    ));
+                };
+                let amount_edit = saved.is_some_and(|p| Some(p.value) != value);
+                if amount_edit || before.is_none_or(|v| Some(v.value) != value) {
+                    add(1, "評価額", value.is_none(), amount_edit)
+                }
+                let price_edit = saved.is_some_and(|p| p.quote.as_ref() != q);
+                let prior = if price_edit { saved } else { before }.and_then(|v| v.quote.as_ref());
+                let held = value.is_some_and(|v| v > 0);
+                let stale = held
+                    && q.is_none_or(|q| q.date < (today() - time::Duration::days(7)).to_string());
+                let missing = held && q.is_some_and(|q| q.peak.is_none());
+                let nav = |q: &Quote| (q.nav, q.date.clone(), q.source.clone());
+                if stale || quote.is_err() || q.map(nav) != prior.map(nav) {
+                    add(2, "基準価額", stale || quote.is_err(), price_edit)
+                }
+                let peak = q.and_then(|q| q.peak.as_ref());
+                let last = prior.and_then(|q| q.peak.as_ref());
+                if missing || peak != last {
+                    let date_only = peak
+                        .zip(last)
+                        .is_some_and(|(a, b)| a.nav == b.nav && a.date != b.date);
+                    add(
+                        if date_only { 5 } else { 4 },
+                        if date_only {
+                            "最高値日"
+                        } else {
+                            "最高値"
+                        },
+                        missing,
+                        price_edit,
+                    )
                 }
             }
             changes.sort();
@@ -538,28 +770,28 @@ impl Dashboard {
                     "前回からの変更・要確認　{}件",
                     changes.len()
                 )));
-                for (ok, n, name, edited) in changes {
-                    summary = summary.child(button(
-                        format!(
-                            "{} {}",
-                            if !ok {
-                                "要確認"
-                            } else if edited {
-                                "編集中"
-                            } else {
-                                "変更"
-                            },
-                            name
-                        ),
-                        cx,
-                        move |s, _| {
-                            s.form.products[n].expanded = !ok;
-                            s.state.focus_product = Some((n, 1));
-                            Ok(())
-                        },
-                    ))
+                let last = (changes.len() - 1) / 4;
+                let page = self.state.change_page.min(last);
+                if page > 0 {
+                    summary = summary.child(control("前の変更", cx, move |s, _| {
+                        s.state.change_page = page - 1;
+                        Ok(())
+                    }))
                 }
-                view = view.child(summary.max_h(px(94.)).id("changes").overflow_y_scroll())
+                if page < last {
+                    summary = summary.child(control("次の変更", cx, move |s, _| {
+                        s.state.change_page = page + 1;
+                        Ok(())
+                    }))
+                }
+                for (_, n, i, label) in changes.into_iter().skip(page * 4).take(4) {
+                    summary = summary.child(control(label, cx, move |s, _| {
+                        s.form.products[n].expanded = i != 1;
+                        s.state.focus_product = Some((n, i));
+                        Ok(())
+                    }))
+                }
+                view = view.child(summary.id("changes"))
             }
         }
         for (idx, a) in self.form.assets.iter().enumerate() {
@@ -605,21 +837,20 @@ impl Dashboard {
                         .child(muted("最初の商品を登録しましょう")),
                 )
             }
+            let creating = items.iter().any(|(_, p)| p.creating);
             for (n, _) in items {
                 group = group.child(self.product(n, color, previous.as_ref(), cx))
             }
             view = view.child(
                 div()
                     .id(("asset-group", idx))
-                    .child(group.child(line().child(button(
-                        "＋ 商品を追加",
-                        cx,
-                        move |s, cx| {
+                    .child(group.when(!creating, |d| {
+                        d.child(line().child(control("＋ 商品を追加", cx, move |s, cx| {
                             s.form.add_product(id, cx);
                             s.state.focus_product = Some((s.form.products.len() - 1, 0));
                             Ok(())
-                        },
-                    )))),
+                        })))
+                    })),
             )
         }
         view

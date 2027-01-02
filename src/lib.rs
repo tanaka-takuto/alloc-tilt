@@ -197,7 +197,7 @@ fn parse(s: &str) -> Result<Date> {
     Date::parse(s, format_description!("[year]-[month]-[day]"))
         .map_err(|_| anyhow::anyhow!("日付は実在する日を YYYY-MM-DD で入力してください"))
 }
-fn name_key(s: &str) -> String {
+pub fn name_key(s: &str) -> String {
     icu_normalizer::ComposingNormalizer::new_nfkc()
         .normalize(s)
         .into_owned()

@@ -56,6 +56,8 @@ struct Session {
     conflict: bool,
     validating: bool,
     validating_allocation: bool,
+    change_page: usize,
+    product_validation: Option<usize>,
     focus_product: Option<(usize, usize)>,
     focus_amount: Option<usize>,
     viewport: Option<gpui::Size<gpui::Pixels>>,
@@ -209,12 +211,13 @@ fn button(
     label: impl Into<SharedString>,
     cx: &mut Context<Dashboard>,
     action: impl Fn(&mut Dashboard, &mut Context<Dashboard>) -> Result<()> + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<Div> {
     let label = label.into();
     let destructive = label.contains("外す") || label.contains("削除") || label.contains("破棄");
     let primary = matches!(
         label.as_ref(),
         "計算して確認"
+            | "追加を完了"
             | "履歴に保存"
             | "アセットアロケーション設定へ"
             | "リバランスへ →"
@@ -247,7 +250,14 @@ fn button(
         .when(
             matches!(
                 label.as_ref(),
-                "保有資産へ →" | "リバランスへ →" | "アセットアロケーション設定へ" | "再読み込み"
+                "保有資産へ →"
+                    | "リバランスへ →"
+                    | "アセットアロケーション設定へ"
+                    | "再読み込み"
+                    | "計算して確認"
+                    | "履歴に保存"
+                    | "入力に戻る"
+                    | "キャンセル"
             ),
             |d| {
                 d.focusable()
@@ -262,6 +272,7 @@ fn button(
                     return;
                 }
                 this.error.clear();
+                this.state.product_validation = None;
                 this.state.validating = false;
                 this.state.validating_allocation = false;
                 // Buttons can leave the name field focused even after closing the quote editor.
@@ -1561,6 +1572,12 @@ impl Render for Dashboard {
         for row in &mut self.form.products {
             row.track_quote(row.editing_name(window, cx), cx)
         }
+        if let Some(n) = self.state.product_validation {
+            self.error = self.product_error(n, cx).unwrap_or_default();
+            if self.error.is_empty() {
+                self.state.product_validation = None;
+            }
+        }
         let compact = window.viewport_size().width < px(900.);
         let narrow = window.viewport_size().width < px(1030.);
         let dirty = self.state.conflict || self.form.values(cx) != self.state.original;
@@ -1987,7 +2004,8 @@ impl Render for Dashboard {
         ) && !self.state.read_failed
             && !self.state.discard;
         let scroll_page = matches!(active, 0 | 3);
-        let focus_navigation = shortcuts && (scroll_page || active == 2 && !self.has_assets(cx));
+        let focus_navigation = matches!(self.page, Page::Preview(..))
+            || shortcuts && (scroll_page || active == 2 && !self.has_assets(cx));
         let focus = self
             .state
             .navigation_focus
