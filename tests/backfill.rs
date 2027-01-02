@@ -424,6 +424,7 @@ fn totals_match_named_components_on_the_same_day() {
         "日付,円,USD,Total Stock Market ETF（円山銀行口座・USD）\n2024/1/1,100,200,300",
         "日付,現金,株式,Total Return (S&P 500) (SPY)\n2024/1/1,100,200,300",
         "日付,現金,株式,Total Stock Market ETF（ひとみ銀行口座）\n2024/1/1,100,200,300",
+        "日付,現金,株式,Total Stock Market ETF（みなとみらい銀行口座）\n2024/1/1,100,200,300",
     ] {
         let p = preview_csv(csv, &[], &[]).unwrap();
         assert!(p.errors.is_empty(), "{csv}");
@@ -432,9 +433,39 @@ fn totals_match_named_components_on_the_same_day() {
 }
 
 #[test]
+fn subtotals_include_all_accounts_regardless_of_order() {
+    for (a, b) in [
+        ("SPY（特定口座）", "SPY（NISA）"),
+        ("SPY（NISA）", "SPY（特定口座）"),
+        ("SPY", "SPY（NISA）"),
+    ] {
+        for total in [350, 150, 250] {
+            let name = "Total U.S. Stock（SPY・SPLG）";
+            for csv in [
+                format!("日付,{a},{b},SPLG（一般口座）,{name}\n2024/1/1,100,200,50,{total}"),
+                format!(
+                    "日付,資産名,評価額\n2024/1/1,{a},100\n2024/1/1,{b},200\n2024/1/1,SPLG（一般口座）,50\n2024/1/1,{name},{total}"
+                ),
+            ] {
+                let p = preview_csv(&csv, &[], &[]).unwrap();
+                assert!(!p.errors.is_empty() && p.days.is_empty(), "{csv}");
+            }
+        }
+    }
+    let csv = "日付,あおば証券口座1,ひかり証券口座2,現金,Total U.S. Stock（あおばとひかり証券口座）\n2024/1/1,100,200,50,300";
+    let p = preview_csv(csv, &[], &[]).unwrap();
+    assert!(!p.errors.is_empty() && p.days.is_empty());
+}
+
+#[test]
 fn currency_note_does_not_hide_a_subtotal() {
     for csv in [
         "日付,SPY,SPLG,Total U.S. Stock (SPY / SPLG)\n2021/1/1,100,0,100",
+        "日付,SPY,SPLG,Total U.S. Stock（SPYおよびSPLG）\n2021/1/1,100,200,300",
+        "日付,SPY,SPLG,Total U.S. Stock（SPY及びSPLG）\n2021/1/1,100,200,300",
+        "日付,SPY,SPLG,Total U.S. Stock（SPYならびにSPLG）\n2021/1/1,100,200,300",
+        "日付,SPY,SPLG,JPY,Total U.S. Stock（SPY）（SPLG）（JPY）\n2021/1/1,100,200,50,300",
+        "日付,SPY,SPLG,JPY,Total U.S. Stock（SPY）（SPLG）（JPY）\n2021/1/1,100,200,50,350",
         "日付,SPY,SPLG,JPY,Total U.S. Stock (SPY / SPLG) (JPY)\n2021/1/1,100,200,50,300",
         "日付,SPY,SPLG,JPY,Total U.S. Stock (JPY) (SPY / SPLG)\n2021/1/1,100,200,50,300",
         "日付,資産名,評価額\n2021/1/1,SPY,100\n2021/1/1,SPLG,200\n2021/1/1,Total U.S. Stock (SPY / SPLG) (JPY),300\n2021/1/2,JPY,50",
