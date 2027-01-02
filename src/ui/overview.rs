@@ -18,18 +18,26 @@ pub(super) fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyVi
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
-fn difference(current: u64, target: u64) -> String {
-    let sign = match target.cmp(&current) {
+fn difference(row: &Row) -> String {
+    let (current, target) = (row.current_bp, row.target_bp);
+    let sign = match row.target.cmp(&row.value) {
         std::cmp::Ordering::Greater => "+",
         std::cmp::Ordering::Less => "−",
         std::cmp::Ordering::Equal => "",
     };
+    // Ratios and yen are apportioned independently. Avoid suggesting the opposite direction.
+    if target.cmp(&current) != row.target.cmp(&row.value) {
+        return format!(
+            "丸めあり　目標差 {sign}{}",
+            money(row.target.abs_diff(row.value))
+        );
+    }
     format!("{sign}{} pt", percent(target.abs_diff(current)))
 }
 
 pub(super) fn comparison(n: usize, row: &Row, asset: &Asset) -> Div {
     let label = asset_label(n, &row.asset);
-    let gap = difference(row.current_bp, row.target_bp);
+    let gap = difference(row);
     stack()
         .debug_selector(move || format!("比較 {n}"))
         .gap_1()
@@ -55,7 +63,7 @@ pub(super) fn comparison(n: usize, row: &Row, asset: &Asset) -> Div {
                         .bg(rgb(0xe3f2ef))
                         .text_color(rgb(0x095a51))
                         .child(gap)
-                        .tooltip(tip("動的目標から現在の配分を引いた差です。表示上の丸めにより、許容幅の判定と異なる場合があります。".into())),
+                        .tooltip(tip("動的目標から現在の配分を引いた差です。丸めで増減の方向が円の差と異なるときは、目標額との差を円で示します。".into())),
                 ),
         )
         .child(bar(row.current_bp, 0x527cc1))
@@ -66,9 +74,53 @@ pub(super) fn comparison(n: usize, row: &Row, asset: &Asset) -> Div {
 
 #[test]
 fn gap_uses_displayed_percentages_in_percentage_points() {
-    assert_eq!(difference(5500, 5200), "−3.00 pt");
-    assert_eq!(difference(0, 1), "+0.01 pt");
-    assert_eq!(difference(FULL, FULL), "0.00 pt");
+    let mut row = sample().calculate(today()).unwrap().rows.remove(0);
+    for (current, target, label) in [
+        (5500, 5200, "−3.00 pt"),
+        (0, 1, "+0.01 pt"),
+        (FULL, FULL, "0.00 pt"),
+    ] {
+        row.current_bp = current;
+        row.target_bp = target;
+        row.value = current;
+        row.target = target;
+        assert_eq!(difference(&row), label);
+    }
+    row.value += 1;
+    assert_eq!(difference(&row), "丸めあり　目標差 −1 円");
+}
+
+#[test]
+fn rounding_can_reverse_the_displayed_direction() {
+    let mut input = sample();
+    input.data.cash = 200030;
+    for (position, value) in input.data.positions.iter_mut().zip([500040, 299930]) {
+        position.value = value;
+        let quote = position.quote.as_mut().unwrap();
+        quote.peak.as_mut().unwrap().nav = quote.nav;
+    }
+    input.plan.assets[1].tolerance_bp = Some(0);
+    input.plan.schedule = Some(Schedule {
+        first_yen: 0,
+        points: vec![AllocationPoint {
+            total_yen: 2000000,
+            allocations: input
+                .plan
+                .assets
+                .iter()
+                .zip([1999, 5001, 3000])
+                .map(|(a, base_bp)| Allocation {
+                    asset: a.name.clone(),
+                    base_bp,
+                })
+                .collect(),
+        }],
+    });
+    let report = input.calculate(today()).unwrap();
+    let row = &report.rows[1];
+    assert_eq!((row.current_bp, row.target_bp), (5001, 5000));
+    assert_eq!(row.tolerance.as_ref().unwrap().gap_yen, 10);
+    assert_eq!(difference(row), "丸めあり　目標差 +10 円");
 }
 
 #[cfg(test)]

@@ -1416,7 +1416,7 @@ impl Dashboard {
                 .child(title("資産配分"))
                 .child(div().text_color(rgb(0x4068ae)).child("━ 現在"))
                 .child(div().text_color(rgb(0x096e63)).child("━ 動的目標"))
-                .child(muted("差はポイント表示")),
+                .child(muted("pt＝ポイント")),
         );
         for (n, (row, a)) in r.rows.iter().zip(&s.input.plan.assets).enumerate() {
             allocation = allocation.child(overview::comparison(n, row, a));
