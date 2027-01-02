@@ -44,7 +44,7 @@ main の CI が成功すると、同じ SHA が main へのマージ済み PR �
 
 Release のタイトルにはタグ名（例 `v0.3.0`）を使います。旧形式の下書きから再開した場合も、公開時にタイトルをタグ名にそろえます。
 
-新しい下書きの作成時に、[GitHub の Generate release notes API](https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release) で変更一覧を生成します。初回は比較元を指定せず、以降は版の判定に使った前回の安定版タグを指定します。本文の先頭に配布対象と公証に関する注意、末尾にコミット SHA の HTML コメントを付けます。再試行時は末尾のコメントを照合し、下書きの本文をそのまま使います。
+新しい下書きの作成時に、[GitHub の Generate release notes API](https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release) で変更一覧を生成します。初回は比較元を指定せず、以降は版の判定に使った前回の安定版タグを指定します。本文は生成した変更一覧から始め、末尾にコミット SHA の HTML コメントを付けます。配布対象と初回起動時の注意点は [README](../README.md) に記載しています。再試行時は末尾のコメントを照合し、下書きの本文をそのまま使います。
 
 `node --test script/release/plan.test.mjs` で版の判定、タグの衝突、本文の生成、下書きからの再開をテストします。公開操作は代役の gh で検査し、GitHub 上にタグや Release は作りません。
 
