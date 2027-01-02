@@ -2,43 +2,85 @@ use alloc_tilt::*;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-pub fn run(args: &[String], demo: bool) -> Result<Value> {
+fn balances(i: &Input) -> Value {
+    let total = i.total();
+    if total.is_none() {
+        return Value::Null;
+    }
+    json!(
+        i.balances()
+            .into_iter()
+            .map(|(a, v, bp, base)| (a, v, (total != Some(0)).then_some(bp), base))
+            .collect::<Vec<_>>()
+    )
+}
+fn evaluation(i: &Input) -> Result<Value> {
+    anyhow::ensure!(
+        i.plan.strategy == Strategy::Weighted,
+        "現行の weighted 形式を指定してください"
+    );
+    Ok(match i.evaluate(today())? {
+        Some(r) => json!(r),
+        None => {
+            json!({"report":null,"total":i.total(),"balances":balances(i),"reason":i.unavailable(today())})
+        }
+    })
+}
+pub fn run(args: &[String]) -> Result<Value> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["sample"] => return Ok(json!(sample())),
         ["calculate"] => {
             let i: Input = serde_json::from_reader(std::io::stdin().lock())?;
-            return Ok(json!(i.calculate(today())?));
+            return evaluation(&i);
         }
         ["--help"] => {
             return Ok(
-                json!({"commands":["[--demo] [--smoke-test]","sample","calculate < input","--demo init","show","template","validate < update","import < update","history","replay N"]}),
+                json!({"commands":["calculate < input","show","template","validate < update","import < update","history","replay N"]}),
             );
         }
-        _ => {}
+        ["show" | "template" | "history" | "validate" | "import"] | ["replay", _] => {}
+        _ => bail!("コマンドを確認してください。--help で一覧を表示します"),
     }
     // Do not take a snapshot until the producer has finished writing stdin.
     let pending: Option<Update> = match args.as_slice() {
         ["validate" | "import"] => Some(serde_json::from_reader(std::io::stdin().lock())?),
         _ => None,
     };
-    let store = Store::open(demo)?;
-    if args == ["init"] && demo {
-        return Ok(json!(store.save(None, sample())?));
-    }
+    let store = Store::open()?;
     let history = store.load()?;
     if args == ["history"] {
-        return Ok(json!(history.iter().map(|e|json!({"revision":e.snapshot.revision,"as_of":e.snapshot.as_of,"total":e.snapshot.report.total})).collect::<Vec<_>>()));
+        return Ok(json!(history.iter().map(|e|json!({"revision":e.snapshot.revision,"as_of":e.snapshot.as_of,"total":e.snapshot.input.total()})).collect::<Vec<_>>()));
     }
     let last = history.last().context("先に画面で設定を保存してください")?;
     let s = &last.snapshot;
+    ensure!(
+        !s.input.data.missing() || !matches!(args.as_slice(), ["template" | "validate" | "import"]),
+        "配分設定のみです。画面で保有資産を登録してください"
+    );
     match args.as_slice() {
-        ["show"] => Ok(json!({"entry":last,"stale":s.input.calculate(today()).is_err()})),
+        ["show"] => {
+            let reason = s.input.unavailable(today());
+            let report = s.report.as_ref().filter(|_| reason.is_none());
+            let mut result = json!({"revision":s.revision,"input":s.input.current(),"stale":s.report.is_some() && reason.is_some(),"allocation_only":s.input.data.missing(),"reason":reason,"total":s.input.total(),"balances":balances(&s.input),"report":report});
+            if let Some(r) = report {
+                let mut buys = 0;
+                let mut sales = 0;
+                let rows=r.rows.iter().map(|row|{
+let action=match (row.asset==CASH,row.trade.signum()){
+(_,0)=>"調整不要",(true,1)=>"残高増",(true,_)=>"残高減",(_,1)=>{buys+=row.trade;"買い増し"},_=>{sales-=row.trade;"売却"}};
+let change=history.iter().rev().nth(1).and_then(|prev|s.input.change(&prev.snapshot.input,&row.asset));
+json!({"asset":row.asset,"value":row.value,"target":row.target,"action":action,"yen":row.trade.unsigned_abs(),"change":change})
+}).collect::<Vec<_>>();
+                result["rebalance"] = json!({"rows":rows,"buy":buys,"sell":sales});
+                result["entry"] = json!(last)
+            }
+            Ok(result)
+        }
         ["template"] => Ok(json!(Update {
-            demo,
+            demo: false,
             checksum: last.checksum.clone(),
             revision: s.revision,
-            data: s.input.data.clone()
+            data: s.input.current().data
         })),
         ["replay", n] => Ok(json!(
             history
@@ -49,18 +91,16 @@ pub fn run(args: &[String], demo: bool) -> Result<Value> {
         ["validate" | "import"] => {
             let update = pending.context("更新データが必要です")?;
             ensure!(
-                update.revision == s.revision
-                    && update.demo == demo
-                    && update.checksum == last.checksum,
+                update.revision == s.revision && !update.demo && update.checksum == last.checksum,
                 "古い版です。template を再取得してください"
             );
             let input = Input {
-                plan: s.input.plan.clone(),
+                plan: s.input.current().plan,
                 data: update.data,
             };
-            input.check_update(Some(last))?;
+            input.check_history(&history)?;
             if args == ["validate"] {
-                Ok(json!(input.calculate(today())?))
+                evaluation(&input)
             } else {
                 Ok(json!(store.save(Some(last), input)?))
             }
@@ -109,5 +149,23 @@ fn distinguish_input_from_corrupt_history() {
     assert!(public_error(&failure).starts_with("追記後"));
     assert!(
         public_error(&anyhow::Error::new(rustix::io::Errno::LOOP)).contains("シンボリックリンク")
+    );
+}
+
+#[test]
+fn zero_value_has_no_current_percentage() {
+    let mut i = crate::fixtures::weighted_sample();
+    i.data.cash = 0;
+    for p in &mut i.data.positions {
+        p.value = 0;
+    }
+    let summary = evaluation(&i).unwrap();
+    assert!(summary["report"].is_null());
+    assert!(
+        summary["balances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a[2].is_null())
     );
 }

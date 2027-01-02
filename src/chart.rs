@@ -6,6 +6,21 @@ pub fn cap_text(cap: u64, row: &Row) -> String {
     if cap == FULL {
         return "上限なし".into();
     }
+    if row.cap_applied.is_none() {
+        return format!(
+            "上限 {}%{}",
+            percent(cap),
+            if row
+                .matched
+                .as_ref()
+                .is_some_and(|s| s.add_bp > cap - row.base_bp)
+            {
+                "・適用中"
+            } else {
+                ""
+            }
+        );
+    }
     format!(
         "上限 {}%・{}",
         percent(cap),

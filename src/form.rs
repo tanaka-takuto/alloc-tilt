@@ -1,4 +1,6 @@
 use crate::field::{TextInput, field};
+#[cfg(test)]
+use crate::fixtures::sample;
 use alloc_tilt::*;
 use anyhow::{Context, Result, ensure};
 use gpui::{App, Div, Entity, Focusable, div, prelude::*, px, rgb};
@@ -20,27 +22,90 @@ fn bp(s: &str) -> Result<u64> {
     ensure!(v <= FULL, "配分・下落率は100以下です");
     Ok(v)
 }
-fn rules(s: &str) -> Result<Vec<Step>> {
-    if s.is_empty() {
-        return Ok(vec![]);
-    }
-    s.split(',')
-        .map(|v| {
-            let (drop, add) = v
-                .split_once('=')
-                .context("下落率=上乗せ の形式で入力してください")?;
-            Ok(Step {
-                drop_bp: bp(drop.trim())?,
-                add_bp: bp(add.trim())?,
+#[derive(IntoElement)]
+pub struct Hint(pub gpui::EntityId, pub &'static str, pub gpui::ScrollHandle);
+impl RenderOnce for Hint {
+    fn render(self, w: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
+        let state = w.use_keyed_state(("hint-state", self.0), cx, |_, cx| {
+            (
+                cx.focus_handle().tab_stop(true),
+                false,
+                std::cell::Cell::new(false),
+            )
+        });
+        let (focus, hover, _) = state.read(cx).clone();
+        let focused = focus.is_focused(w);
+        let reveal = !state.read(cx).2.replace(focused) && focused;
+        let visible = hover || focus.is_focused(w);
+        div()
+            .id(("help", self.0))
+            .debug_selector(|| format!("説明 {}", self.1))
+            .track_focus(&focus)
+            .text_color(rgb(0x176961))
+            .rounded_sm()
+            .focus(|d| d.bg(rgb(0xc4e5dd)))
+            .child("ⓘ")
+            .when(reveal, |d| {
+                d.child(
+                    gpui::canvas(
+                        move |b, w, _| {
+                            let scroll = self.2;
+                            let viewport = scroll.bounds();
+                            let mut offset = scroll.offset();
+                            offset.y += (viewport.top() + px(12.) - b.top()).max(px(0.))
+                                + (viewport.bottom() - px(48.) - b.bottom()).min(px(0.));
+                            if offset != scroll.offset() {
+                                w.on_next_frame(move |w, _| {
+                                    scroll.set_offset(offset);
+                                    w.refresh()
+                                });
+                                w.request_animation_frame()
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
             })
-        })
-        .collect()
+            .on_hover(move |hover, _, cx| {
+                state.update(cx, |s, cx| {
+                    s.1 = *hover;
+                    cx.notify()
+                })
+            })
+            .when(visible, |d| {
+                d.child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .snap_to_window()
+                            .offset(gpui::point(px(0.), px(5.)))
+                            .child(
+                                div()
+                                    .debug_selector(|| format!("ヒント {}", self.1))
+                                    .bg(rgb(0x1c4143))
+                                    .text_color(rgb(0xffffff))
+                                    .rounded_md()
+                                    .text_sm()
+                                    .p_2()
+                                    .w(px(236.))
+                                    .child(self.1),
+                            ),
+                    )
+                    .with_priority(1),
+                )
+            })
+    }
 }
 pub struct Fields<const N: usize> {
     inputs: [Entity<TextInput>; N],
     original_date: String,
+    pub price_owner: String,
+    pub confirmed_name: String,
     pub selected: Option<gpui::EntityId>,
     pub picking: bool,
+    pub expanded: bool,
+    pub removing: bool,
     pub sensitivity: Sensitivity,
     pub dragging: bool,
 }
@@ -49,8 +114,12 @@ impl<const N: usize> Fields<N> {
         Self {
             inputs: values.map(|s| field(s, cx)),
             original_date: String::new(),
+            price_owner: String::new(),
+            confirmed_name: String::new(),
             selected: None,
             picking: false,
+            expanded: false,
+            removing: false,
             sensitivity: Sensitivity::One,
             dragging: false,
         }
@@ -76,33 +145,96 @@ impl<const N: usize> Fields<N> {
             .each_ref()
             .map(|e| e.read(cx).content.to_string())
     }
-    pub fn render(&self, labels: [&'static str; N]) -> Div {
+    pub fn render(&self, scroll: &gpui::ScrollHandle, labels: [&'static str; N]) -> Div {
         div().flex().flex_wrap().gap_3().children(
             self.inputs
                 .iter()
                 .zip(labels)
                 .filter(|(_, label)| !label.is_empty())
                 .map(|(f, label)| {
+                    let help = match label {
+                        "配分上限（%・任意）" | "現金の上限（%・任意）" => {
+                            Some("上限を超えた分は他の資産に配ります。空欄なら上限なしです。")
+                        }
+                        "現在評価額（円）" => {
+                            Some("この商品の保有総額です。変更しても価格の日付は変わりません。")
+                        }
+                        "過去最高値 ATH（円）" => {
+                            Some("現在値と同じ基準で、過去に付けた最高値を入力します。")
+                        }
+                        "現在値（円）" => {
+                            Some("下落率に使う商品価格です。入力すると今日の日付が付きます。")
+                        }
+                        _ => None,
+                    };
                     div()
                         .flex()
                         .flex_col()
                         .debug_selector(|| label.to_string())
                         .w(px(if label.starts_with('段') { 480. } else { 232. }))
                         .gap_1()
-                        .child(div().text_sm().text_color(rgb(0x426367)).child(label))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .text_sm()
+                                .text_color(rgb(0x426367))
+                                .child(label)
+                                .when_some(help, |d, h| {
+                                    d.child(Hint(f.entity_id(), h, scroll.clone()))
+                                }),
+                        )
                         .child(f.clone())
                 }),
         )
     }
 }
+impl Fields<7> {
+    pub fn renamed_quote(&self, cx: &App) -> bool {
+        !self.price_owner.is_empty()
+            && self.confirmed_name != self.text(0, cx)
+            && self.price_owner != self.text(0, cx)
+            && self.inputs[2..]
+                .iter()
+                .any(|f| !f.read(cx).content.is_empty())
+    }
+    pub fn editing_name(&self, window: &gpui::Window, cx: &App) -> bool {
+        self.inputs[0].read(cx).focus_handle(cx).is_focused(window)
+    }
+    pub fn track_quote(&mut self, editing_name: bool, cx: &App) {
+        if self.inputs[2..]
+            .iter()
+            .all(|f| f.read(cx).content.is_empty())
+        {
+            self.price_owner.clear();
+            self.confirmed_name.clear();
+        } else if self.price_owner.is_empty() && !editing_name {
+            // A price may be entered first. Wait for the full name before tracking renames.
+            self.price_owner = self.text(0, cx);
+        }
+    }
+    pub fn clear_quote(&mut self, cx: &mut App) {
+        for f in &mut self.inputs[2..] {
+            *f = field(String::new(), cx)
+        }
+        self.original_date.clear();
+        self.price_owner.clear();
+        self.confirmed_name.clear();
+    }
+}
 pub struct Form {
-    pub strategy: Strategy,
     pub scroll: gpui::ScrollHandle,
-    pub account: Fields<6>,
-    pub assets: Vec<Fields<10>>,
-    pub products: Vec<Fields<5>>,
+    pub account: Fields<5>,
+    pub assets: Vec<Fields<3>>,
+    pub products: Vec<Fields<7>>,
 }
 impl Form {
+    pub fn focus_first(&self, holdings: bool, w: &mut gpui::Window, cx: &mut App) {
+        let focus = self.account.inputs[if holdings { 0 } else { 3 }]
+            .read(cx)
+            .focus_handle(cx);
+        w.focus(&focus, cx);
+    }
     pub fn reveal_focus(&self, w: &gpui::Window, cx: &App) {
         let fields = self
             .account
@@ -132,119 +264,94 @@ impl Form {
     }
 
     pub fn new(i: Option<&Input>, cx: &mut App) -> Self {
-        let Some(i) = i else {
-            let mut f = Self {
-                strategy: Strategy::Inverse,
-                scroll: Default::default(),
-                account: Fields::new(
-                    [
-                        "".into(),
-                        today().to_string(),
-                        "".into(),
-                        "".into(),
-                        "".into(),
-                        "".into(),
-                    ],
-                    cx,
-                ),
-                assets: vec![],
-                products: vec![],
-            };
-            f.add_asset(cx);
-            f.add_product(cx);
-            return f;
+        let mut form = Self {
+            scroll: Default::default(),
+            account: Fields::new(
+                [
+                    String::new(),
+                    today().to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ],
+                cx,
+            ),
+            assets: vec![],
+            products: vec![],
         };
-        let data = &i.data;
-        let cash = i.plan.assets.iter().find(|a| a.name == CASH).unwrap();
-        let account = Fields::new(
-            [
-                data.cash.to_string(),
-                data.date.clone(),
-                data.source.clone(),
-                percent(cash.base_bp),
-                i.plan.funding.clone(),
-                if cash.cap_bp == FULL {
-                    String::new()
-                } else {
-                    percent(cash.cap_bp)
-                },
-            ],
-            cx,
-        );
-        let assets: Vec<Fields<10>> = i
-            .plan
-            .assets
-            .iter()
-            .filter(|a| a.name != CASH)
-            .map(|a| {
-                let m = data.markets.iter().find(|m| m.asset == a.name).unwrap();
-                let mut row = Fields::new(
-                    [
-                        a.name.clone(),
-                        a.index.clone(),
-                        percent(a.base_bp),
-                        if !i.plan.strategy.legacy() && a.cap_bp == FULL {
-                            String::new()
-                        } else {
-                            percent(a.cap_bp)
-                        },
-                        m.price.to_string(),
-                        m.source.clone(),
-                        m.ath.to_string(),
-                        m.ath_date.clone(),
-                        m.ath_source.clone(),
-                        a.steps
-                            .iter()
-                            .map(|s| format!("{}={}", percent(s.drop_bp), percent(s.add_bp)))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    ],
-                    cx,
-                );
-                row.original_date = m.date.clone();
+        let cap = |a: &Asset| {
+            if a.cap_bp == FULL {
+                String::new()
+            } else {
+                percent(a.cap_bp)
+            }
+        };
+        if let Some(input) = i.map(Input::current) {
+            let cash = &input.plan.assets[0];
+            let data = &input.data;
+            form.account = Fields::new(
+                [
+                    if data.missing() {
+                        String::new()
+                    } else {
+                        data.cash.to_string()
+                    },
+                    if data.missing() {
+                        today().to_string()
+                    } else {
+                        data.date.clone()
+                    },
+                    data.source.clone(),
+                    percent(cash.base_bp),
+                    cap(cash),
+                ],
+                cx,
+            );
+            for a in input.plan.assets.iter().skip(1) {
+                let mut row = Fields::new([a.name.clone(), percent(a.base_bp), cap(a)], cx);
                 row.sensitivity = a.sensitivity;
-                row
-            })
-            .collect();
-        let products = i
-            .plan
-            .products
-            .iter()
-            .map(|p| {
-                let h = data.holdings.iter().find(|h| h.product == p.name).unwrap();
+                form.assets.push(row);
+            }
+            for p in &input.plan.products {
+                let h = data.positions.iter().find(|h| h.product == p.name).unwrap();
+                let q = h.quote.as_ref();
+                let peak = q.and_then(|q| q.peak.as_ref());
                 let mut row = Fields::new(
                     [
                         p.name.clone(),
-                        p.unit.to_string(),
-                        h.quantity.to_string(),
-                        h.nav.to_string(),
-                        h.source.clone(),
+                        h.value.to_string(),
+                        q.map(|q| q.nav.to_string()).unwrap_or_default(),
+                        q.map(|q| q.source.clone()).unwrap_or_default(),
+                        peak.map(|v| v.nav.to_string()).unwrap_or_default(),
+                        peak.map(|v| v.date.clone()).unwrap_or_default(),
+                        peak.map(|v| v.source.clone()).unwrap_or_default(),
                     ],
                     cx,
                 );
-                row.original_date = h.date.clone();
-                row.selected = assets
+                if q.is_some() {
+                    row.price_owner = p.name.clone();
+                }
+                row.original_date = q.map(|q| q.date.clone()).unwrap_or_default();
+                row.selected = form
+                    .assets
                     .iter()
                     .find(|a| a.text(0, cx) == p.asset)
                     .map(Fields::id);
-                row
-            })
-            .collect();
-        Self {
-            scroll: Default::default(),
-            strategy: i.plan.strategy,
-            account,
-            assets,
-            products,
+                form.products.push(row);
+            }
+        } else {
+            form.add_asset(cx);
         }
+        form
     }
     pub fn add_asset(&mut self, cx: &mut App) {
         let values = Default::default();
         self.assets.push(Fields::new(values, cx))
     }
-    pub fn add_product(&mut self, cx: &mut App) {
-        let values = Default::default();
-        self.products.push(Fields::new(values, cx))
+    pub fn add_product(&mut self, id: gpui::EntityId, cx: &mut App) {
+        let mut p = Fields::new(Default::default(), cx);
+        p.selected = Some(id);
+        self.products.push(p)
     }
     pub fn asset_name(&self, id: Option<gpui::EntityId>, cx: &App) -> Option<String> {
         self.assets
@@ -263,13 +370,46 @@ impl Form {
                     } else {
                         name
                     },
-                    bp(&a.text(2, cx)).ok(),
+                    bp(&a.text(1, cx)).ok(),
                 )
             }))
             .collect()
     }
+    pub fn allocation(&self, cx: &App) -> Result<Input> {
+        let [_, _, _, base, cap] = self.account.read(cx);
+        let limit = |s: &str| if s.is_empty() { Ok(FULL) } else { bp(s) };
+        let mut assets = vec![Asset {
+            sensitivity: Sensitivity::One,
+            name: CASH.into(),
+            index: String::new(),
+            base_bp: bp(&base).context("現金の基本配分")?,
+            cap_bp: limit(&cap).context("現金の上限")?,
+            steps: vec![],
+        }];
+        for (n, row) in self.assets.iter().enumerate() {
+            let [name, base, cap] = row.read(cx);
+            let number = n + 1;
+            assets.push(Asset {
+                sensitivity: row.sensitivity,
+                name,
+                index: String::new(),
+                base_bp: bp(&base).with_context(|| format!("資産 {number} の基本配分"))?,
+                cap_bp: limit(&cap).with_context(|| format!("資産 {number} の上限"))?,
+                steps: vec![],
+            });
+        }
+        Ok(Input {
+            plan: Plan {
+                strategy: Strategy::Weighted,
+                funding: String::new(),
+                assets,
+                products: vec![],
+            },
+            data: Data::absent(),
+        })
+    }
     pub fn read(&self, cx: &App) -> Result<Input> {
-        let [cash, date, source, base, funding, cash_cap] = self.account.read(cx);
+        let [cash, date, source, _, _] = self.account.read(cx);
         let mut data = Data {
             cash: cash
                 .parse()
@@ -278,97 +418,54 @@ impl Form {
             source,
             markets: vec![],
             holdings: vec![],
+            positions: vec![],
         };
-        let mut plan = Plan {
-            strategy: self.strategy,
-            funding: if self.strategy.legacy() {
-                funding
-            } else {
-                String::new()
-            },
-            assets: vec![Asset {
-                sensitivity: Sensitivity::One,
-                name: CASH.into(),
-                index: String::new(),
-                base_bp: bp(&base).context("現金の基本配分")?,
-                cap_bp: if cash_cap.is_empty() {
-                    FULL
-                } else {
-                    bp(&cash_cap).context("現金の上限")?
-                },
-                steps: vec![],
-            }],
-            products: vec![],
-        };
-        for (n, row) in self.assets.iter().enumerate() {
-            let [
-                name,
-                index,
-                base,
-                cap,
-                price,
-                source,
-                ath,
-                ath_date,
-                ath_source,
-                steps,
-            ] = row.read(cx);
-            let number = n + 1;
-            let date = row.price_date(4, cx);
-            data.markets.push(Market {
-                asset: name.clone(),
-                price: price
-                    .parse()
-                    .map_err(|_| anyhow::anyhow!("資産 {number} の現在値は整数です"))?,
-                date,
-                source,
-                ath: ath
-                    .parse()
-                    .map_err(|_| anyhow::anyhow!("資産 {number} の最高値は整数です"))?,
-                ath_date,
-                ath_source,
-            });
-            plan.assets.push(Asset {
-                sensitivity: row.sensitivity,
-                name,
-                index,
-                base_bp: bp(&base).with_context(|| format!("資産 {number} の基本配分"))?,
-                cap_bp: if self.strategy.legacy() || !cap.is_empty() {
-                    bp(&cap).with_context(|| format!("資産 {number} の上限"))?
-                } else {
-                    FULL
-                },
-                steps: if self.strategy.legacy() {
-                    rules(&steps).with_context(|| format!("資産 {number} のルール"))?
-                } else {
-                    vec![]
-                },
-            });
-        }
+        let mut plan = self.allocation(cx)?.plan;
         for (n, row) in self.products.iter().enumerate() {
             let number = n + 1;
-            let [name, unit, quantity, nav, source] = row.read(cx);
-            let date = row.price_date(3, cx);
+            let [name, value, nav, source, ath, ath_date, ath_source] = row.read(cx);
+            ensure!(
+                !row.renamed_quote(cx),
+                "商品 {number} の名前が変わりました。価格を引き継ぐか選択してください"
+            );
+            let date = row.price_date(2, cx);
             let asset = self
                 .asset_name(row.selected, cx)
                 .with_context(|| format!("商品 {number} の所属資産を選択してください"))?;
-            data.holdings.push(Holding {
+            let peak = if ath.is_empty() && ath_date.is_empty() && ath_source.is_empty() {
+                None
+            } else {
+                Some(Peak {
+                    nav: ath
+                        .parse()
+                        .with_context(|| format!("商品 {number} の最高値は整数です"))?,
+                    date: ath_date,
+                    source: ath_source,
+                })
+            };
+            let quote = if nav.is_empty() && source.is_empty() && peak.is_none() {
+                None
+            } else {
+                Some(Quote {
+                    nav: nav
+                        .parse()
+                        .with_context(|| format!("商品 {number} の現在値は整数です"))?,
+                    date,
+                    source,
+                    peak,
+                })
+            };
+            data.positions.push(Position {
                 product: name.clone(),
-                quantity: quantity
+                value: value
                     .parse()
-                    .map_err(|_| anyhow::anyhow!("商品 {number} の保有数量は整数です"))?,
-                nav: nav
-                    .parse()
-                    .map_err(|_| anyhow::anyhow!("商品 {number} の基準価額は整数です"))?,
-                date,
-                source,
+                    .with_context(|| format!("商品 {number} の現在評価額は0以上の整数です"))?,
+                quote,
             });
             plan.products.push(Product {
                 name,
                 asset,
-                unit: unit
-                    .parse()
-                    .map_err(|_| anyhow::anyhow!("商品 {number} の基準口数は整数です"))?,
+                unit: None,
             });
         }
         Ok(Input { plan, data })
@@ -379,35 +476,90 @@ fn percentages() {
     assert_eq!(bp("1.2").unwrap(), 120);
     assert_eq!(bp("0.01").unwrap(), 1);
     assert!(bp("1.001").is_err());
-    assert_eq!(rules("10=1, 20=2").unwrap()[1].add_bp, 200);
 }
 
 #[cfg(test)]
 #[gpui::test]
 fn keep_dates_and_product_identity(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-        let mut input = sample();
+        let legacy = Form::new(Some(&sample()), cx);
+        assert!(legacy.products[0].text(5, cx).is_empty());
+        assert_eq!(legacy.read(cx).unwrap(), sample().current());
+        let mut input = crate::fixtures::weighted_sample();
         let old = (today() - time::Duration::days(2)).to_string();
-        input.data.markets[0].date = old.clone();
-        input.data.holdings[0].date = old.clone();
+        input.data.positions[0].quote.as_mut().unwrap().date = old.clone();
         let mut form = Form::new(Some(&input), cx);
         assert_eq!(form.read(cx).unwrap(), input);
         let new_name = "名前を変更した株式";
         form.assets[0].inputs[0].update(cx, |f, _| f.content = new_name.into());
         let renamed = form.read(cx).unwrap();
         assert_eq!(renamed.plan.products[0].asset, new_name);
-        assert_eq!(renamed.data.markets[0].date, old);
-        assert_eq!(renamed.data.holdings[0].date, old);
-        form.assets[0].inputs[4].update(cx, |f, _| {
+        assert_eq!(renamed.data.positions[0].quote.as_ref().unwrap().date, old);
+        form.products[0].inputs[1].update(cx, |f, _| {
+            f.content = "12345".into();
+            f.edited_on = Some(today().to_string());
+        });
+        assert_eq!(
+            form.read(cx).unwrap().data.positions[0]
+                .quote
+                .as_ref()
+                .unwrap()
+                .date,
+            old
+        );
+        form.products[0].inputs[2].update(cx, |f, _| {
             f.content = "7900".into();
             f.edited_on = Some(today().to_string());
         });
-        let edited = form.read(cx).unwrap();
-        assert_eq!(edited.data.markets[0].date, today().to_string());
-        assert_eq!(edited.data.holdings[0].date, old);
+        assert_eq!(
+            form.read(cx).unwrap().data.positions[0]
+                .quote
+                .as_ref()
+                .unwrap()
+                .date,
+            today().to_string()
+        );
+        form.products[0].inputs[0].update(cx, |f, _| f.content = "別の商品".into());
+        assert!(form.read(cx).is_err());
+        form.products[0].clear_quote(cx);
+        assert!(form.read(cx).unwrap().data.positions[0].quote.is_none());
+        let row = &mut form.products[0];
+        row.inputs[0].update(cx, |f, _| f.content = "".into());
+        row.inputs[2].update(cx, |f, _| f.content = "9000".into());
+        row.track_quote(false, cx);
+        for name in ["海", "海の株式"] {
+            row.inputs[0].update(cx, |f, _| f.content = name.into());
+            row.track_quote(true, cx);
+            assert!(row.price_owner.is_empty());
+            assert!(!row.renamed_quote(cx));
+        }
+        row.track_quote(false, cx);
+        assert_eq!(row.price_owner, "海の株式");
+        row.inputs[0].update(cx, |f, _| f.content = "別の商品".into());
+        row.track_quote(true, cx);
+        assert!(row.renamed_quote(cx));
+        row.clear_quote(cx);
         form.assets.remove(0);
         let replacement = Form::new(Some(&renamed), cx).assets.remove(0);
         form.assets.push(replacement);
         assert!(form.read(cx).unwrap_err().to_string().contains("所属資産"));
     })
+}
+
+impl Form {
+    pub fn values(&self, cx: &App) -> Vec<String> {
+        let mut v = Vec::new();
+        v.extend(self.account.read(cx));
+        for row in &self.assets {
+            v.extend(row.read(cx));
+
+            v.push(format!("{:?}", row.sensitivity));
+        }
+        for row in &self.products {
+            v.extend(row.read(cx));
+            v.push(row.price_date(2, cx));
+            v.push(format!("{:?}", row.selected));
+        }
+        v
+    }
 }

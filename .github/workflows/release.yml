@@ -1,0 +1,101 @@
+name: Release
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stable-release
+  queue: max
+jobs:
+  plan:
+    if: >-
+      github.repository == 'tanaka-takuto/alloc-tilt' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node script/release/plan.mjs
+      - name: Require a protected release environment
+        if: steps.plan.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/release/environment.sh
+  release:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Recheck protections and version on retries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          script/release/environment.sh
+          current=$(node script/release/plan.mjs)
+          [[ "$current" == "$TAG" ]]
+      - name: Validate tag and key format
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$HAS_SIGNING_KEY" != true || ! "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "::error::Set the release environment signing key and public key, then rerun all jobs."
+            exit 1
+          fi
+          [[ "$(uname -m)" == arm64 ]]
+          node script/release/plan.mjs stamp
+          version=$(script/release/version.sh "$TAG")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Test
+        run: |
+          script/check-paths.sh HEAD
+          script/setup.sh
+          script/check.sh
+      - name: Build and verify application
+        run: |
+          source script/release/fetch.sh
+          script/release/test.sh
+          cargo build --release --locked
+          app='target/Alloc Tilt.app'
+          script/release/bundle.sh "$app" target/release/alloc-tilt "$VERSION" \
+            com.tanaka-takuto.alloc-tilt "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml"
+          mkdir target/dist
+          ditto -c -k --keepParent "$app" target/dist/Alloc-Tilt-arm64.zip
+          echo "SPARKLE_DIR=$SPARKLE_DIR" >> "$GITHUB_ENV"
+      - name: Sign and verify archive and feed
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          script/release/sign.sh target/dist/Alloc-Tilt-arm64.zip "$VERSION" \
+            com.tanaka-takuto.alloc-tilt "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Alloc-Tilt-arm64.zip"
+      - name: Publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/release/publish.sh

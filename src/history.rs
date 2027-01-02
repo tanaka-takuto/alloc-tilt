@@ -16,7 +16,7 @@ record!(Snapshot {
     as_of: String,
     saved_at: i64,
     input: Input,
-    report: Report
+    report: Option<Report>
 });
 record!(Entry {
     snapshot: Snapshot,
@@ -36,11 +36,50 @@ fn digest(s: &Snapshot) -> Result<String> {
     ))
 }
 
+// Darwin can grant access through an inherited ACL despite mode 0600.
+// Inspect the opened object before writing any private bytes.
+#[cfg(target_os = "macos")]
+fn reject_acl(file: &File) -> Result<()> {
+    use std::{ffi::c_void, os::fd::AsRawFd};
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: i32, kind: i32) -> *mut c_void;
+        fn acl_free(acl: *mut c_void) -> i32;
+    }
+    const ACL_TYPE_EXTENDED: i32 = 0x100;
+    // SAFETY: file owns the descriptor throughout the call. Darwin returns an
+    // independent allocation or NULL with errno (ENOENT means no extended ACL).
+    let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return Ok(());
+        }
+        return Err(error).context("共有アクセス権を確認できません");
+    }
+    // SAFETY: the non-null allocation is released exactly once.
+    unsafe {
+        acl_free(acl);
+    }
+    anyhow::bail!("拡張アクセス権（ACL）が設定されています。共有していないフォルダを選んでください")
+}
+#[cfg(not(target_os = "macos"))]
+fn reject_acl(_: &File) -> Result<()> {
+    Ok(())
+}
+
+fn private_output(file: &File) -> Result<()> {
+    ensure!(
+        file.metadata()?.mode() & 0o077 == 0,
+        "所有者以外にアクセス権のある保存先は使えません"
+    );
+    reject_acl(file)
+}
+
 // Resolve every child relative to the opened directory, even if its path moves.
-pub struct Store(PathBuf, File);
+struct Directory(PathBuf, File);
 struct ReadSet(Vec<(String, std::fs::Metadata)>);
 impl ReadSet {
-    fn verify(&self, store: &Store) -> Result<()> {
+    fn verify(&self, store: &Directory) -> Result<()> {
         for (name, old) in &self.0 {
             let current =
                 File::from(openat(&store.1, name.as_str(), READ, Mode::empty())?).metadata()?;
@@ -64,19 +103,14 @@ impl ReadSet {
         store.check_location()
     }
 }
-impl Store {
-    pub fn open(demo: bool) -> Result<Self> {
+impl Directory {
+    fn base() -> Result<Self> {
         let home = PathBuf::from(std::env::var_os("HOME").context("HOME が未設定です")?);
         ensure!(home.is_absolute(), "HOME は絶対パスで指定してください");
         let home = home.canonicalize()?;
         let mut path = home;
         let mut dir = File::open(&path)?;
-        for name in [
-            "Library",
-            "Application Support",
-            "Alloc Tilt",
-            if demo { "demo" } else { "portfolio" },
-        ] {
+        for name in ["Library", "Application Support", "Alloc Tilt"] {
             path.push(name);
             if let Err(e) = mkdirat(&dir, name, Mode::RWXU)
                 && e != rustix::io::Errno::EXIST
@@ -101,7 +135,7 @@ impl Store {
             "履歴の保存先が変更されました。再読み込みしてください"
         );
         ensure!(
-            !self.0.ancestors().any(|p| p.join(".git").exists()),
+            self.0.ancestors().all(|p| matches!(p.join(".git").symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)),
             "Git 管理下には保存できません"
         );
         Ok(())
@@ -146,9 +180,13 @@ impl Store {
                     && s.revision == revision
                     && s.previous == history.last().map_or("", |h| &h.checksum)
                     && digest(s)? == entry.checksum
-                    && s.input.calculate(parse(&s.as_of)?)? == s.report,
+                    && s.input.evaluate(parse(&s.as_of)?)? == s.report,
                 "履歴 {revision} の整合性を確認できません"
             );
+            if s.input.plan.strategy == Strategy::Weighted {
+                s.input.check_history_at(&history, &s.as_of)
+                    .with_context(|| format!("履歴 #{revision} は以前の記録と矛盾しています。原本を保管し、保存時の履歴を確認してください"))?;
+            }
             read.0.push((p.clone(), meta));
             history.push(entry);
         }
@@ -161,9 +199,9 @@ impl Store {
             history.last().map(|e| &e.checksum) == expected.map(|e| &e.checksum),
             "履歴が変更されました。再読み込みしてください"
         );
-        input.check_update(history.last())?;
         let date = today();
-        let report = input.calculate(date)?;
+        input.check_history_at(&history, &date.to_string())?;
+        let report = input.evaluate(date)?;
         let snapshot = Snapshot {
             version: input.plan.version(),
             revision: history.len() + 1,
@@ -193,6 +231,8 @@ impl Store {
         )?);
         let bytes = serde_json::to_vec_pretty(&entry)?;
         let result = (|| -> Result<()> {
+            reject_acl(&self.1)?;
+            private_output(&tmp)?;
             tmp.write_all(&bytes)?;
             tmp.sync_all()?;
             read.verify(self)?;
@@ -250,12 +290,117 @@ impl Store {
 
 impl Input {
     pub fn check_update(&self, last: Option<&Entry>) -> Result<()> {
+        self.check_history(last.map_or(&[], std::slice::from_ref))
+    }
+    pub fn check_history(&self, history: &[Entry]) -> Result<()> {
+        self.check_history_at(history, &today().to_string())
+    }
+    fn check_history_at(&self, history: &[Entry], now: &str) -> Result<()> {
+        let last = history.last();
         let Some(last) = last else { return Ok(()) };
         let old = &last.snapshot.input;
+        if old.data.missing() {
+            return Ok(());
+        }
+        ensure!(
+            !self.data.missing(),
+            "保有資産が登録済みです。計算して一緒に保存してください"
+        );
         ensure!(
             self.data.date >= old.data.date,
             "保有日が前回より古くなっています"
         );
+        if self.plan.strategy == Strategy::Weighted {
+            // Missing quotes don't reset the observed price or historical high.
+            let quotes: std::collections::HashMap<_, _> = self
+                .data
+                .positions
+                .iter()
+                .filter_map(|p| {
+                    p.quote
+                        .as_ref()
+                        .map(|q| (name_key(&p.product), (&p.product, q)))
+                })
+                .collect();
+            let mut checked_peaks = HashSet::new();
+            let mut latest_prices = std::collections::HashMap::new();
+            let mut observed_days = HashSet::new();
+            for entry in history.iter().rev() {
+                let prior = &entry.snapshot.input;
+                let mut compare = |name: &str,
+                                   date: &str,
+                                   nav: u64,
+                                   old_peak: Option<&Peak>|
+                 -> Result<()> {
+                    let Some(&(product, h)) = quotes.get(&name_key(name)) else {
+                        return Ok(());
+                    };
+                    ensure!(
+                        h.date.as_str() >= date,
+                        "{product} の価格日が記録 #{}（{date}）より古くなっています",
+                        entry.snapshot.revision
+                    );
+                    let (latest, latest_nav, revision) = latest_prices
+                        .entry(product)
+                        .or_insert_with(|| (date.to_owned(), nav, entry.snapshot.revision));
+                    if let Some(peak) = &h.peak {
+                        let same_day_update = peak.date == h.date && h.date == now;
+                        if date == peak.date && observed_days.insert(product) {
+                            ensure!(
+                                peak.nav == nav || same_day_update,
+                                "{product} の最高値が記録 #{} の同日の価格（{date}・{nav}円）と矛盾しています",
+                                entry.snapshot.revision
+                            );
+                        }
+
+                        ensure!(
+                            peak.nav >= nav && (peak.nav != nav || peak.date.as_str() <= date),
+                            "{product} の最高値・日付が記録 #{} の価格（{date}・{nav}円）と矛盾しています",
+                            entry.snapshot.revision
+                        );
+                        if let Some(prior) = old_peak
+                            && checked_peaks.insert(product)
+                        {
+                            // A later revision on the same day can record a new
+                            // price without a peak. Only that exact price can fill the gap.
+                            let fills_latest = peak.date == *latest && peak.nav == *latest_nav;
+                            if peak.nav > prior.nav {
+                                ensure!(
+                                    peak.date.as_str() > latest.as_str()
+                                        || same_day_update
+                                        || fills_latest,
+                                    "{product} の新しい最高値は記録 #{revision} の価格（{latest}・{latest_nav}円）より後の日付を指定してください"
+                                );
+                            }
+                            ensure!(
+                                if peak.nav == prior.nav {
+                                    peak.date == prior.date
+                                } else {
+                                    peak.nav > prior.nav
+                                        && (peak.date.as_str() > date
+                                            || fills_latest
+                                            || same_day_update)
+                                },
+                                "{product} の最高値・日付が記録 #{} の最高値（{}・{}円）と矛盾しています",
+                                entry.snapshot.revision,
+                                prior.date,
+                                prior.nav
+                            );
+                        }
+                    }
+                    Ok(())
+                };
+                for p in &prior.data.positions {
+                    if let Some(q) = &p.quote {
+                        compare(&p.product, &q.date, q.nav, q.peak.as_ref())?
+                    }
+                }
+                for h in &prior.data.holdings {
+                    compare(&h.product, &h.date, h.nav, None)?
+                }
+            }
+            return Ok(());
+        }
         let holdings: std::collections::HashMap<_, _> = old
             .data
             .holdings
@@ -288,9 +433,7 @@ impl Input {
                         } else {
                             m.ath > prev.ath
                                 && (m.ath_date > prev.date
-                                    || m.ath_date == m.date
-                                        && m.date == prev.date
-                                        && m.date == today().to_string())
+                                    || m.ath_date == m.date && m.date == prev.date && m.date == now)
                         },
                     "資産 {number} の現在値の日付・最高値・最高値の日付が前回と矛盾しています"
                 );
@@ -306,7 +449,7 @@ mod tests {
     #[test]
     fn same_revision_replaced() {
         let home = tempfile::tempdir().unwrap();
-        let store = Store(
+        let store = Directory(
             home.path().canonicalize().unwrap(),
             File::open(home.path()).unwrap(),
         );
@@ -327,9 +470,9 @@ mod replacement {
     #[test]
     fn reject_changed_files_and_directory() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().canonicalize().unwrap().join("demo");
+        let path = home.path().canonicalize().unwrap().join("portfolio");
         std::fs::create_dir(&path).unwrap();
-        let store = Store(path.clone(), File::open(&path).unwrap());
+        let store = Directory(path.clone(), File::open(&path).unwrap());
         let first = store.save(None, sample()).unwrap();
         let (_, read) = store.read_history().unwrap();
         let p = path.join("000000000001.json");
@@ -346,7 +489,7 @@ mod replacement {
     #[test]
     fn same_normalized_identity_keeps_history_checks() {
         let home = tempfile::tempdir().unwrap();
-        let store = Store(
+        let store = Directory(
             home.path().canonicalize().unwrap(),
             File::open(home.path()).unwrap(),
         );
@@ -373,7 +516,7 @@ mod replacement {
     #[test]
     fn no_retroactive_high_on_prior_quote_day() {
         let home = tempfile::tempdir().unwrap();
-        let store = Store(
+        let store = Directory(
             home.path().canonicalize().unwrap(),
             File::open(home.path()).unwrap(),
         );
@@ -395,7 +538,7 @@ mod publication {
     fn reject_extra_entry_or_replaced_temporary_file() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().canonicalize().unwrap();
-        let store = Store(path.clone(), File::open(&path).unwrap());
+        let store = Directory(path.clone(), File::open(&path).unwrap());
         let (_, read) = store.read_history().unwrap();
         let name = ".tmp-test";
         let file = File::create(path.join(name)).unwrap();
@@ -414,7 +557,7 @@ mod publication {
 #[test]
 fn legacy_and_inverse_replay_in_one_history() {
     let home = tempfile::tempdir().unwrap();
-    let store = Store(
+    let store = Directory(
         home.path().canonicalize().unwrap(),
         File::open(home.path()).unwrap(),
     );
@@ -431,4 +574,191 @@ fn legacy_and_inverse_replay_in_one_history() {
     let third = store.save(Some(&second), custom).unwrap();
     assert_eq!(third.snapshot.version, 3);
     assert_eq!(store.load().unwrap(), [first, second, third]);
+}
+
+mod location;
+pub use location::Store;
+
+#[test]
+fn allocation_then_prices_preserve_old_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        temp.path().canonicalize().unwrap(),
+        File::open(temp.path()).unwrap(),
+    );
+    let mut plan = weighted_sample();
+    plan.data = Data::absent();
+    plan.plan.products.clear();
+    let first = store.save(None, plan.clone()).unwrap();
+    assert!(first.snapshot.report.is_none());
+    assert_eq!(store.load().unwrap(), std::slice::from_ref(&first));
+    let second = store.save(Some(&first), weighted_sample()).unwrap();
+    assert!(store.save(Some(&second), plan).is_err());
+    let mut reduced = weighted_sample();
+    reduced.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav -= 1;
+    assert!(store.save(Some(&second), reduced).is_err());
+    assert_eq!(store.load().unwrap(), [first, second]);
+}
+
+#[test]
+fn missing_quotes_never_erase_price_constraints() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let first = store.save(None, weighted_sample()).unwrap();
+    let mut no_peak = weighted_sample();
+    no_peak.data.positions[0].quote.as_mut().unwrap().peak = None;
+    let second = store.save(Some(&first), no_peak).unwrap();
+    assert!(second.snapshot.report.is_none());
+    let mut missing = weighted_sample();
+    missing.data.positions[0].quote = None;
+    let third = store.save(Some(&second), missing).unwrap();
+    let mut lower = weighted_sample();
+    lower.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav = 11000;
+    let current = store.load().unwrap();
+    assert!(lower.check_history(&current).is_err());
+    assert!(store.save(Some(&third), lower).is_err());
+    let mut older = weighted_sample();
+    older.data.positions[0].quote.as_mut().unwrap().date =
+        (today() - time::Duration::days(1)).to_string();
+    assert!(store.save(Some(&third), older).is_err());
+    store.save(Some(&third), weighted_sample()).unwrap();
+    assert_eq!(store.load().unwrap().len(), 4);
+}
+
+#[test]
+fn first_peak_cannot_undercut_observed_nav() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Directory(
+        tmp.path().canonicalize().unwrap(),
+        File::open(tmp.path()).unwrap(),
+    );
+    let mut prior = weighted_sample();
+    let quote = prior.data.positions[0].quote.as_mut().unwrap();
+    quote.date = (today() - time::Duration::days(1)).to_string();
+    quote.nav = 17000;
+    quote.peak = None;
+    let first = store.save(None, prior).unwrap();
+    assert!(store.save(Some(&first), weighted_sample()).is_err());
+    let mut valid = weighted_sample();
+    valid.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav = 17000;
+    store.save(Some(&first), valid).unwrap();
+}
+
+#[test]
+fn omitted_peak_does_not_move_last_price_day_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Directory(
+        dir.path().canonicalize().unwrap(),
+        File::open(dir.path()).unwrap(),
+    );
+    let mut input = weighted_sample();
+    let ago = |days| (today() - time::Duration::days(days)).to_string();
+    input.data.positions[0].quote.as_mut().unwrap().date = ago(4);
+    let first = store.save(None, input.clone()).unwrap();
+    let mut gap = input.clone();
+    let q = gap.data.positions[0].quote.as_mut().unwrap();
+    q.date = ago(2);
+    q.peak = None;
+    let second = store.save(Some(&first), gap).unwrap();
+    let q = input.data.positions[0].quote.as_mut().unwrap();
+    q.date = ago(0);
+    let peak = q.peak.as_mut().unwrap();
+    peak.nav = 14000;
+    peak.date = ago(2);
+    assert!(store.save(Some(&second), input.clone()).is_err());
+    input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(3);
+    assert!(store.save(Some(&second), input.clone()).is_err());
+    input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(1);
+    let third = store.save(Some(&second), input.clone()).unwrap();
+    let q = input.data.positions[0].quote.as_mut().unwrap();
+    q.nav = 15000;
+    let peak = q.peak.as_mut().unwrap();
+    peak.nav = 15000;
+    peak.date = ago(0);
+    store.save(Some(&third), input).unwrap();
+
+    let mut history = store.load().unwrap();
+    // A previous build could persist an internally consistent report with
+    // a peak dated before the most recent known price. Keep the files intact.
+    let mut broken = history[2].clone();
+    broken.snapshot.input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .date = ago(3);
+    broken.snapshot.report = broken.snapshot.input.evaluate(today()).unwrap();
+    broken.checksum = digest(&broken.snapshot).unwrap();
+    let path = store.0.join("000000000003.json");
+    let bytes = serde_json::to_vec(&broken).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(store.load().unwrap_err().to_string().contains("履歴 #3"));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    history.truncate(2);
+    let quote = history[1].snapshot.input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap();
+    quote.date = ago(4);
+    quote.nav = 17000;
+    let mut next = weighted_sample();
+    let peak = next.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap();
+    peak.date = ago(4);
+    peak.nav = 17000;
+    next.check_history(&history).unwrap();
+    next.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .as_mut()
+        .unwrap()
+        .nav = 18000;
+    assert!(next.check_history(&history).is_err());
 }

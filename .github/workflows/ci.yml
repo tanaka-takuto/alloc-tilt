@@ -2,6 +2,7 @@ name: CI
 on:
   push:
   pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
   contents: read
@@ -14,9 +15,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: node --test script/release/plan.test.mjs
       - name: Check tracked paths
         run: script/check-paths.sh HEAD
       - name: Set up Rust and Git hooks
         run: script/setup.sh
       - name: Check formatting, lint, test and build
         run: script/check.sh
+      - name: Check update signing with temporary keys
+        run: |
+          source script/release/fetch.sh
+          script/release/test.sh
+          cargo build --locked
+
+  distribute:
+    if: >-
+      github.repository == 'tanaka-takuto/alloc-tilt' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !github.event.deleted && !github.event.forced
+    needs: macos
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    uses: ./.github/workflows/release.yml

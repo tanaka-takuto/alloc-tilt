@@ -1,4 +1,5 @@
 use alloc_tilt::*;
+include!("support/fixtures.rs");
 
 fn half() -> Input {
     let mut i = sample();

@@ -25,18 +25,22 @@ fn named_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 mod inverse;
+mod weighted;
 pub use inverse::Curve;
+pub use weighted::Change;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Strategy {
     #[default]
     Tiered,
     Inverse,
+    Weighted,
 }
 impl TryFrom<String> for Strategy {
     type Error = &'static str;
     fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
         match s.as_str() {
+            "weighted" => Ok(Self::Weighted),
             "inverse" => Ok(Self::Inverse),
             "tiered" => Ok(Self::Tiered),
             _ => Err("戦略を確認してください"),
@@ -48,7 +52,11 @@ impl Strategy {
         *self == Self::Tiered
     }
     pub fn version(self) -> u32 {
-        if self.legacy() { 1 } else { 2 }
+        match self {
+            Self::Tiered => 1,
+            Self::Inverse => 2,
+            Self::Weighted => 4,
+        }
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,9 +132,9 @@ record!(Step {
 record!(Product {
     name: String,
     asset: String,
-    unit: u64
+    #[serde(default,skip_serializing_if="Option::is_none")] unit: Option<u64>
 });
-record!(Data {date:String, source:String,cash:u64, markets:Vec<Market>, holdings:Vec<Holding>});
+record!(Data {date:String, source:String,cash:u64, markets:Vec<Market>, holdings:Vec<Holding>, #[serde(default,skip_serializing_if="Vec::is_empty")] positions:Vec<Position>});
 record!(Market {
     asset: String,
     price: u64,
@@ -136,15 +144,24 @@ record!(Market {
     ath_date: String,
     ath_source: String
 });
-record!(Holding {
-    product: String,
-    quantity: u64,
+record!(Peak {
     nav: u64,
     date: String,
     source: String
 });
+record!(Holding {
+    product: String,
+    quantity: u64,
+    nav: u64,
+
+    date: String,
+    source: String
+});
+record!(Position {product:String,value:u64,#[serde(default,skip_serializing_if="Option::is_none")] quote: Option<Quote>});
+record!(Quote {nav:u64,date:String,source:String,#[serde(default,skip_serializing_if="Option::is_none")] peak:Option<Peak>});
 record!(Input {
     plan: Plan,
+    #[serde(default = "Data::absent", skip_serializing_if = "Data::missing")]
     data: Data
 });
 record!(Report {total:u64, requested_bp:u64, funded_bp:u64, rows:Vec<Row>});
@@ -237,19 +254,58 @@ fn distribute(total: u64, weights: &[u64]) -> Vec<u64> {
 }
 impl Plan {
     pub fn version(&self) -> u32 {
-        if self.assets.iter().any(|a| !a.sensitivity.standard()) {
+        if self.strategy == Strategy::Weighted {
+            4
+        } else if self.assets.iter().any(|a| !a.sensitivity.standard()) {
             3
         } else {
             self.strategy.version()
         }
     }
 }
+impl Data {
+    pub fn absent() -> Self {
+        Self {
+            cash: 0,
+            date: String::new(),
+            source: String::new(),
+            markets: vec![],
+            holdings: vec![],
+            positions: vec![],
+        }
+    }
+    pub fn missing(&self) -> bool {
+        self == &Self::absent()
+    }
+}
+impl Holding {
+    pub fn valuation(&self, unit: u64) -> Result<u64> {
+        ensure!(
+            (1..=MAX).contains(&unit) && self.quantity <= MAX && (1..=MAX).contains(&self.nav),
+            "口数・基準価額を確認してください"
+        );
+        let value = (u128::from(self.quantity) * u128::from(self.nav) + u128::from(unit) / 2)
+            / u128::from(unit);
+        ensure!(value <= MAX as u128, "総額が上限を超えています");
+        Ok(value as u64)
+    }
+}
 impl Input {
     pub fn calculate(&self, as_of: Date) -> Result<Report> {
+        self.evaluate(as_of)?.with_context(|| {
+            self.unavailable(as_of)
+                .unwrap_or_else(|| "保有資産を確認してください".into())
+        })
+    }
+    pub fn evaluate(&self, as_of: Date) -> Result<Option<Report>> {
         let Self { plan, data } = self;
-        fresh(&data.date, &data.source, as_of).context("保有状況の日付・取得元")?;
+        let weighted = plan.strategy == Strategy::Weighted;
+        let allocation_only = weighted && data.missing() && plan.products.is_empty();
+        if !allocation_only {
+            fresh(&data.date, &data.source, as_of).context("保有状況の日付・取得元")?;
+        }
         ensure!(data.cash <= MAX, "現金が上限を超えています");
-        if plan.strategy == Strategy::Inverse {
+        if !plan.strategy.legacy() {
             ensure!(
                 plan.funding.is_empty() && plan.assets.iter().all(|a| a.steps.is_empty()),
                 "逆数配分に段階別ルール・原資は指定できません"
@@ -293,6 +349,12 @@ impl Input {
             );
             let drop_bp = if cash {
                 ensure!(a.index.is_empty(), "現金の指数は空欄です");
+                0
+            } else if weighted {
+                ensure!(
+                    a.index.is_empty(),
+                    "商品別方式では資産の指数は指定できません"
+                );
                 0
             } else {
                 label(&a.index).with_context(|| format!("{number} の指数名"))?;
@@ -351,16 +413,27 @@ impl Input {
             });
         }
         ensure!(
-            rows.iter().any(|r| r.asset == CASH) && data.markets.len() + 1 == rows.len(),
+            if weighted {
+                data.markets.is_empty()
+            } else {
+                data.markets.len() + 1 == rows.len()
+            },
             "現金と各資産の市場データを過不足なく登録してください"
         );
         ensure!(
             rows.iter().map(|r| r.base_bp).sum::<u64>() == FULL,
             "基本配分の合計を100%にしてください"
         );
+        if allocation_only {
+            return Ok(None);
+        }
         let mut products = HashSet::new();
         ensure!(
-            plan.products.len() == data.holdings.len() && plan.products.len() <= 1000,
+            (if weighted {
+                data.holdings.is_empty() && plan.products.len() == data.positions.len()
+            } else {
+                data.positions.is_empty() && plan.products.len() == data.holdings.len()
+            }) && plan.products.len() <= 1000,
             "商品と保有データの件数を確認してください（最大1000件）"
         );
         let mut total = data.cash;
@@ -370,36 +443,76 @@ impl Input {
             ensure!(
                 products.insert(name_key(&p.name))
                     && p.asset != CASH
-                    && (1..=MAX).contains(&p.unit),
+                    && if weighted {
+                        p.unit.is_none()
+                    } else {
+                        p.unit.is_some_and(|u| (1..=MAX).contains(&u))
+                    },
                 "{} の重複、所属資産、単位を確認してください",
                 number
             );
-            let h = data
-                .holdings
-                .iter()
-                .find(|h| h.product == p.name)
-                .with_context(|| format!("{} の保有データが必要です", number))?;
-            fresh(&h.date, &h.source, as_of)
-                .with_context(|| format!("{number} の基準価額の日付・取得元"))?;
-            ensure!(
-                (1..=MAX).contains(&h.nav) && h.quantity <= MAX,
-                "{} の基準価額・数量を確認してください",
-                number
-            );
-            let value = (h.quantity as u128 * h.nav as u128 + p.unit as u128 / 2) / p.unit as u128;
-            ensure!(value <= (MAX - total) as u128, "総額が上限を超えています");
+            let value = if weighted {
+                let pos = data
+                    .positions
+                    .iter()
+                    .find(|h| h.product == p.name)
+                    .with_context(|| format!("{number} の評価額が必要です"))?;
+                if let Some(h) = &pos.quote {
+                    source_label(&h.source)
+                        .with_context(|| format!("{number} の現在値の取得元"))?;
+                    let day = parse(&h.date)?;
+                    ensure!(
+                        day <= as_of && (1..=MAX).contains(&h.nav),
+                        "{number} の現在値・日付を確認してください"
+                    );
+                    if let Some(peak) = &h.peak {
+                        source_label(&peak.source)
+                            .with_context(|| format!("{number} の最高値の取得元"))?;
+                        let d = parse(&peak.date)?;
+                        ensure!(
+                            (h.nav..=MAX).contains(&peak.nav)
+                                && d <= day
+                                && (day > d || peak.nav == h.nav),
+                            "{number} の現在値・最高値と日付を確認してください"
+                        );
+                    }
+                }
+                pos.value
+            } else {
+                let h = data
+                    .holdings
+                    .iter()
+                    .find(|h| h.product == p.name)
+                    .with_context(|| format!("{} の保有データが必要です", number))?;
+                fresh(&h.date, &h.source, as_of)
+                    .with_context(|| format!("{number} の基準価額の日付・取得元"))?;
+                ensure!(
+                    (1..=MAX).contains(&h.nav) && h.quantity <= MAX,
+                    "{} の基準価額・数量を確認してください",
+                    number
+                );
+                h.valuation(p.unit.unwrap())?
+            };
+            ensure!(value <= MAX - total, "総額が上限を超えています");
             rows.iter_mut()
                 .find(|r| r.asset == p.asset)
                 .context("商品の所属資産が未登録です")?
-                .value += value as u64;
-            total += value as u64;
+                .value += value;
+            total += value;
+        }
+        if weighted && self.unavailable(as_of).is_some() {
+            return Ok(None);
         }
         ensure!(
             total > 0,
             "総資産額が0円です。数量または現金を入力してください"
         );
-        let (requested_bp, funded_bp, targets) = if plan.strategy == Strategy::Inverse {
-            let weights = inverse::weights(self, &mut rows);
+        let (requested_bp, funded_bp, targets) = if !plan.strategy.legacy() {
+            let weights = if weighted {
+                inverse::weighted(self, &mut rows)?
+            } else {
+                inverse::weights(self, &mut rows)
+            };
             for ((row, bp), pct) in rows
                 .iter_mut()
                 .zip(inverse::shares(FULL, &weights))
@@ -430,95 +543,15 @@ impl Input {
             r.target = target;
             r.trade = target as i64 - r.value as i64;
         }
-        Ok(Report {
+        Ok(Some(Report {
             total,
             requested_bp,
             funded_bp,
             rows,
-        })
+        }))
     }
 }
-pub fn sample() -> Input {
-    let mut input = legacy_sample();
-    input.plan.strategy = Strategy::Inverse;
-    input.plan.funding.clear();
-    for a in &mut input.plan.assets {
-        a.steps.clear();
-        a.cap_bp = FULL;
-    }
-    input
-}
-pub fn legacy_sample() -> Input {
-    let date = today().to_string();
-    let source = "架空データ".to_string();
-    let mut input = Input {
-        plan: Plan {
-            strategy: Strategy::Tiered,
-            funding: CASH.into(),
-            assets: vec![Asset {
-                sensitivity: Sensitivity::One,
-                name: CASH.into(),
-                index: String::new(),
-                base_bp: 2000,
-                cap_bp: 10000,
-                steps: vec![],
-            }],
-            products: vec![],
-        },
-        data: Data {
-            date: date.clone(),
-            source: source.clone(),
-            cash: 200000,
-            markets: vec![],
-            holdings: vec![],
-        },
-    };
-    for (name, base, price, quantity) in [
-        ("海の株式", 5000, 7800, 500000),
-        ("森の債券", 3000, 9400, 300000),
-    ] {
-        let product = format!("{name}ファンド");
-        input.plan.assets.push(Asset {
-            sensitivity: Sensitivity::One,
-            name: name.into(),
-            index: format!("{name}指数・未調整終値・1倍"),
-            base_bp: base,
-            cap_bp: base + 1000,
-            steps: vec![
-                Step {
-                    drop_bp: 1000,
-                    add_bp: 500,
-                },
-                Step {
-                    drop_bp: 2000,
-                    add_bp: 1200,
-                },
-            ],
-        });
-        input.plan.products.push(Product {
-            name: product.clone(),
-            asset: name.into(),
-            unit: 10000,
-        });
-        input.data.markets.push(Market {
-            asset: name.into(),
-            price,
-            date: date.clone(),
-            source: source.clone(),
-            ath: 10000,
-            ath_date: (today() - time::Duration::days(90)).to_string(),
-            ath_source: source.clone(),
-        });
-        input.data.holdings.push(Holding {
-            product,
-            quantity,
-            nav: 10000,
-            date: date.clone(),
-            source: source.clone(),
-        });
-    }
-    input
-}
-
+#[cfg(test)]
+include!("../tests/support/fixtures.rs");
 mod history;
 pub use history::*;
