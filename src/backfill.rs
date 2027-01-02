@@ -73,7 +73,10 @@ fn date(text: &str) -> Result<String> {
 fn aggregate(asset: &str) -> bool {
     // NFKC has already folded full-width text. Keep word boundaries for
     // annotations and also check the joined spelling (合 計, Total Assets).
-    let lower = asset.to_ascii_lowercase();
+    let lower = asset
+        .to_ascii_lowercase()
+        .replace("u.s.", "us")
+        .replace("u.s ", "us ");
     // Never let an annotation change the meaning of its preceding label.
     // Spaces, hyphens and underscores can also separate words in fund names.
     let fragments = lower
@@ -100,31 +103,63 @@ fn aggregate(asset: &str) -> bool {
         .any(|word| word == "計")
 }
 
+// Require a complete index descriptor. A prefix alone cannot distinguish
+// 比 from 比較用, or 別 from 別口座含む.
+fn market_cap_descriptor(text: &str) -> bool {
+    let mut text = text;
+    for suffix in [
+        "ファンド",
+        "投信",
+        "etf",
+        "インデックス",
+        "連動型",
+        "連動",
+        "指数",
+        "型",
+        "方式",
+    ] {
+        text = text
+            .strip_suffix(suffix)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(text);
+    }
+    if let Some(rank) = text
+        .strip_prefix("上位")
+        .or_else(|| text.strip_prefix("下位"))
+    {
+        return matches!(
+            rank.trim_start_matches(|c: char| c.is_ascii_digit()),
+            "" | "社" | "銘柄" | "社株"
+        );
+    }
+    matches!(
+        text,
+        "加重"
+            | "加重平均"
+            | "別"
+            | "順"
+            | "比"
+            | "比率"
+            | "比例"
+            | "連動"
+            | "ウェイト"
+            | "ウエイト"
+            | "ランキング"
+            | "指数"
+            | "重み"
+            | "重み付け"
+            | "規模"
+            | "方式"
+    )
+}
+
 fn aggregate_word(name: &str, whole_label: bool) -> bool {
     // A market-cap index may specify its weighting or rank in parentheses.
     // Inspect that qualifier together with the label, not in isolation.
     if whole_label
         && name.match_indices("総額").any(|(i, term)| {
             let after = &name[i + term.len()..];
-            !name[..i].ends_with("時価")
-                || ![
-                    "加重",
-                    "上位",
-                    "下位",
-                    "別",
-                    "順",
-                    "比",
-                    "連動",
-                    "ウェイト",
-                    "ウエイト",
-                    "ランキング",
-                    "指数",
-                    "重み",
-                    "規模",
-                    "方式",
-                ]
-                .iter()
-                .any(|s| after.starts_with(s))
+            !name[..i].ends_with("時価") || !market_cap_descriptor(after)
         })
     {
         return true;
@@ -139,6 +174,7 @@ fn aggregate_word(name: &str, whole_label: bool) -> bool {
         "総残高",
         "総保有額",
         "総金額",
+        "集計",
         "資産計",
         "資産額計",
         "評価額計",
@@ -153,7 +189,9 @@ fn aggregate_word(name: &str, whole_label: bool) -> bool {
     {
         return true;
     }
-    if name.starts_with('計') && (!name.starts_with("計画") || name.starts_with("計画面"))
+    if name.starts_with('計')
+        && !name.starts_with("計量")
+        && (!name.starts_with("計画") || name.starts_with("計画面"))
         || ["円計", "jpy計", "usd計", "yen計"]
             .iter()
             .any(|unit| name.contains(unit))
@@ -165,6 +203,12 @@ fn aggregate_word(name: &str, whole_label: bool) -> bool {
     // so that even "Total Return – Total" is still an aggregate.
     name.match_indices("total").any(|(i, term)| {
         let after = &name[i + term.len()..];
+        if ["value", "balance", "amount", "assets", "holdings"]
+            .iter()
+            .any(|unit| after.contains(unit))
+        {
+            return true;
+        }
         ![
             "return",
             "stockmarket",
@@ -173,8 +217,11 @@ fn aggregate_word(name: &str, whole_label: bool) -> bool {
             "marketetf",
             "usstock",
             "usbond",
+            "usmarket",
             "international",
             "worldstock",
+            "worldbond",
+            "worldmarket",
             "energies",
         ]
         .iter()
