@@ -1,4 +1,5 @@
 mod crash;
+mod terminal;
 #[cfg(test)]
 use crate::fixtures::weighted_sample as sample;
 use crate::form::{Form, percent};
@@ -30,6 +31,7 @@ pub struct Dashboard {
 }
 #[derive(Default)]
 struct Session {
+    terminal: terminal::Panel,
     path: std::path::PathBuf,
     folder_input: Option<gpui::Entity<crate::field::TextInput>>,
     pending: Option<std::path::PathBuf>,
@@ -1250,7 +1252,10 @@ impl Dashboard {
             3 => Page::Rebalance,
             4 => Page::History,
             8 => Page::Crash(crash::Crash::new(&self.history, cx)),
-            _ => Page::Settings,
+            _ => {
+                self.state.terminal = terminal::Panel::inspect();
+                Page::Settings
+            }
         };
     }
     fn overview(&self, cx: &mut Context<Self>) -> Div {
@@ -1375,6 +1380,7 @@ impl Dashboard {
         let mut view = card()
             .child(title(concat!("Alloc Tilt ", env!("CARGO_PKG_VERSION"))))
             .child(line().child(button("更新を確認", cx, |_, _| crate::update::check())))
+            .child(self.state.terminal.view(cx))
             .child(title("履歴の保存先"))
             .child(muted("現在のフォルダ"))
             .child(self.state.path.display().to_string())
