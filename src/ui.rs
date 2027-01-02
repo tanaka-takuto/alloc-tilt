@@ -1,5 +1,6 @@
 mod backfill;
 mod crash;
+mod overview;
 mod terminal;
 #[cfg(test)]
 use crate::fixtures::weighted_sample as sample;
@@ -55,6 +56,7 @@ struct Session {
     showing_curves: bool,
     constraint_warning: Option<String>,
     displayed_error: String,
+    navigation_focus: Option<gpui::FocusHandle>,
 }
 fn stack() -> Div {
     div().flex().flex_col().gap_3().flex_shrink_0()
@@ -348,7 +350,21 @@ impl Dashboard {
                 let pct = bp
                     .map(|v| base_label(v, positive[n]))
                     .unwrap_or_else(|| "未確定".into());
-                list = list.child(div().min_w_0().max_w_full().child(format!("{name} {pct}")))
+                list = list.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .max_w_full()
+                        .child(
+                            div()
+                                .id(("compact-name", n))
+                                .max_w(px(150.))
+                                .truncate()
+                                .child(name.clone())
+                                .tooltip(overview::tip(name)),
+                        )
+                        .child(pct),
+                )
             }
             return stack()
                 .bg(rgb(0xeaf1f2))
@@ -361,6 +377,10 @@ impl Dashboard {
                         .font_weight(gpui::FontWeight::BOLD)
                         .child(format!("{heading}　合計 {}%　{status}", percent(sum))),
                 )
+                .child(bar(
+                    sum.min(FULL),
+                    if sum > FULL { 0xa23d24 } else { 0x118377 },
+                ))
                 .child(list);
         }
         let mut bars = stack()
@@ -377,7 +397,21 @@ impl Dashboard {
                 .flex_col()
                 .gap_1()
                 .flex_shrink_0()
-                .child(div().child(format!("{name}　{label}")))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id(("allocation-name", n))
+                                .min_w_0()
+                                .truncate()
+                                .child(name.clone())
+                                .tooltip(overview::tip(name)),
+                        )
+                        .child(div().flex_shrink_0().child(label)),
+                )
                 .child(
                     div()
                         .w_full()
@@ -417,6 +451,10 @@ impl Dashboard {
                     ))
                     .child(format!("合計 {}%　{status}", percent(sum))),
             )
+            .child(bar(
+                sum.min(FULL),
+                if sum > FULL { 0xa23d24 } else { 0x118377 },
+            ))
             .child(bars)
     }
     fn slider(&self, n: usize, cx: &mut Context<Self>) -> Div {
@@ -598,10 +636,7 @@ impl Dashboard {
             s.form.add_asset(cx);
             Ok(())
         });
-        view = view.child(line().child(add).child(button("保有資産へ →", cx, |s, cx| {
-            s.navigate(2, cx);
-            Ok(())
-        })));
+        view = view.child(line().child(add));
         if self.form.first.is_none() {
             return view.child(
                 card()
@@ -704,18 +739,30 @@ impl Dashboard {
                     },
                 )));
         }
-        let mut view = stack().child(self.form.account.render(
-            &self.form.scroll,
-            [
-                "現金残高（円）",
-                "確認日（YYYY-MM-DD）",
-                "保有状況の取得元",
-                "",
-                "",
-                "",
-                "",
-            ],
-        ));
+        let mut view = stack()
+            .child(
+                line()
+                    .justify_between()
+                    .child(title("現金と商品の合計"))
+                    .child(title(
+                        self.form
+                            .draft_total(cx)
+                            .map(money)
+                            .unwrap_or_else(|| "金額を確認".into()),
+                    )),
+            )
+            .child(self.form.account.render(
+                &self.form.scroll,
+                [
+                    "現金残高（円）",
+                    "確認日（YYYY-MM-DD）",
+                    "保有状況の取得元",
+                    "",
+                    "",
+                    "",
+                    "",
+                ],
+            ));
         for (idx, a) in self.form.assets.iter().enumerate() {
             let id = a.id();
             let name = a.text(0, cx);
@@ -734,11 +781,24 @@ impl Dashboard {
             let mut group = card().id(("asset-group", idx)).child(
                 line()
                     .justify_between()
-                    .child(title(if name.is_empty() {
-                        format!("資産 {}・名称未設定", idx + 1)
-                    } else {
-                        name
-                    }))
+                    .child(
+                        div()
+                            .id(("holding-name", idx))
+                            .flex_1()
+                            .min_w(px(140.))
+                            .truncate()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(asset_label(
+                                idx + 1,
+                                if name.is_empty() {
+                                    "名称未設定"
+                                } else {
+                                    &name
+                                },
+                            ))
+                            .tooltip(overview::tip(name)),
+                    )
                     .child(title(sum.map(money).unwrap_or_else(|| "入力中".into()))),
             );
             for (n, f) in items() {
@@ -1292,6 +1352,13 @@ impl Dashboard {
             }
         };
     }
+    fn select_page(&mut self, n: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(n, cx);
+        if n == 1 || (n == 2 && self.has_assets(cx)) {
+            self.form.focus_first(n == 2, w, cx)
+        }
+        cx.notify()
+    }
     fn overview(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.history.last().unwrap().snapshot;
         let r = s.report.as_ref().unwrap();
@@ -1325,7 +1392,7 @@ impl Dashboard {
                 )))
                 .child(
                     line()
-                        .gap_6()
+                        .gap_3()
                         .child(
                             div()
                                 .text_3xl()
@@ -1334,46 +1401,32 @@ impl Dashboard {
                         )
                         .child(metric("買い増しの目安", sum(1)))
                         .child(metric("売却の目安", sum(-1)))
+                        .child(button("保有資産へ →", cx, |s, cx| {
+                            s.navigate(2, cx);
+                            Ok(())
+                        }))
                         .child(button("リバランスへ →", cx, |s, cx| {
                             s.navigate(3, cx);
                             Ok(())
                         })),
                 ),
         );
-        let mut allocation = card().child(
+        let mut allocation = card().gap_2().child(
             line()
                 .child(title("資産配分"))
                 .child(div().text_color(rgb(0x4068ae)).child("━ 現在"))
-                .child(div().text_color(rgb(0x096e63)).child("━ 動的目標")),
+                .child(div().text_color(rgb(0x096e63)).child("━ 動的目標"))
+                .child(muted("差はポイント表示")),
         );
         for (n, (row, a)) in r.rows.iter().zip(&s.input.plan.assets).enumerate() {
-            allocation = allocation.child(
-                stack()
-                    .gap_1()
-                    .child(
-                        line()
-                            .justify_between()
-                            .child(asset_name_view(n, &row.asset))
-                            .child(format!(
-                                "{}% → {}%",
-                                percent(row.current_bp),
-                                percent(row.target_bp)
-                            )),
-                    )
-                    .when(a.minimum_yen > 0, |d| {
-                        d.child(minimum_label(a, Some(row.value)))
-                    })
-                    .when_some(row.tolerance.as_ref(), |d, t| d.child(tolerance::status(t)))
-                    .child(bar(row.current_bp, 0x527cc1))
-                    .child(bar(row.target_bp, 0x118377)),
-            );
+            allocation = allocation.child(overview::comparison(n, row, a));
         }
         view.child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_3()
-                .child(allocation.flex_1().min_w(px(275.)))
+                .child(allocation.flex_1().min_w(px(320.)))
                 .child(self.trend().flex_1().min_w(px(275.))),
         )
     }
@@ -1569,8 +1622,14 @@ impl Render for Dashboard {
             Page::Unavailable => 7,
             Page::Crash(_) => 8,
         };
-        let mut nav = line()
-            .child(title(LABELS[active]).when(editing, |t| t.min_w(px(140.)).flex_shrink_0()));
+        let mut nav = line().child(
+            title(if active == 1 {
+                "配分設定"
+            } else {
+                LABELS[active]
+            })
+            .when(editing, |t| t.min_w(px(140.)).flex_shrink_0()),
+        );
         if dirty || self.state.manual.is_some() || self.state.review.is_some() {
             nav = nav.child(div().text_color(rgb(0x994114)).child("下書きあり"));
         }
@@ -1613,17 +1672,17 @@ impl Render for Dashboard {
                 (
                     10,
                     stack()
+                        .child(line().child(button("保有資産へ →", cx, |s, cx| {
+                            s.navigate(2, cx);
+                            Ok(())
+                        })))
                         .child(allocation_summary(&latest.input))
                         .when(
                             active == 0
                                 && (latest.input.total().is_some()
                                     || !self.state.batches.is_empty()),
                             |d| d.child(self.trend()),
-                        )
-                        .child(line().child(button("保有資産へ →", cx, |s, cx| {
-                            s.navigate(2, cx);
-                            Ok(())
-                        }))),
+                        ),
                 )
             }
             Page::Rebalance if !self.history.is_empty() => {
@@ -1657,12 +1716,9 @@ impl Render for Dashboard {
             Page::Start | Page::Rebalance if self.history.is_empty() => {
                 let start = card()
                     .p_6()
-                    .child(title("現在の配分は未設定です"))
-                    .when(active == 0 && !self.state.batches.is_empty(), |v| {
-                        v.child(self.trend())
-                    })
+                    .child(title("基本配分を決めましょう"))
                     .child(muted(
-                        "まず基本配分だけ保存できます。保有資産は後から登録できます。",
+                        "現金と各資産の合計を100%にします。保有額は後から入力できます。",
                     ))
                     .child(line().child(button(
                         "アセットアロケーション設定へ",
@@ -1671,7 +1727,10 @@ impl Render for Dashboard {
                             s.navigate(1, cx);
                             Ok(())
                         },
-                    )));
+                    )))
+                    .when(active == 0 && !self.state.batches.is_empty(), |v| {
+                        v.child(self.trend())
+                    });
                 if !dirty {
                     nav = nav.child(button("再読み込み", cx, |s, cx| s.reload(cx)));
                 }
@@ -1692,6 +1751,12 @@ impl Render for Dashboard {
                             let (input, report) = s.draft(cx)?;
                             s.state.validating = false;
                             s.page = Page::Preview(Box::new(input), report);
+                            Ok(())
+                        }))
+                    })
+                    .when(active == 1 && self.has_assets(cx), |nav| {
+                        nav.child(button("保有資産へ →", cx, |s, cx| {
+                            s.navigate(2, cx);
                             Ok(())
                         }))
                     })
@@ -1826,6 +1891,17 @@ impl Render for Dashboard {
                 self.history_view(cx)
             }
         };
+        let shortcuts = matches!(self.page, Page::Start | Page::Edit | Page::Holdings)
+            && !self.state.read_failed
+            && !self.state.discard;
+        let focus_navigation = shortcuts && (active == 0 || active == 2 && !self.has_assets(cx));
+        let focus = self
+            .state
+            .navigation_focus
+            .get_or_insert_with(|| cx.focus_handle());
+        if focus_navigation && !focus.is_focused(window) {
+            window.focus(focus, cx);
+        }
         let mut side = stack()
             .w(px(if compact { 162. } else { 238. }))
             .h_full()
@@ -1870,17 +1946,14 @@ impl Render for Dashboard {
                                 .child(["◫", "◉", "◇", "⇄", "◷", "⚙︎", "", "", "↘"][n]),
                         )
                         .child(div().flex_1().min_w_0().child(if n == 1 && compact {
-                            "アセット\nアロケーション\n設定"
+                            "配分設定"
                         } else {
                             label
                         }))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.navigate(n, cx);
-                            if n == 1 || (n == 2 && s.has_assets(cx)) {
-                                s.form.focus_first(n == 2, w, cx)
-                            }
-                            cx.notify()
-                        })),
+                        .when(n < 3 && shortcuts, |d| {
+                            d.tooltip(overview::tip(format!("{label}　⌘{}", n + 1)))
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| s.select_page(n, w, cx))),
                 );
             }
         }
@@ -1890,6 +1963,18 @@ impl Render for Dashboard {
             .bg(rgb(0xf9fbfc))
             .text_color(rgb(0x17323a))
             .text_size(px(15.))
+            .when(focus_navigation, |d| d.track_focus(focus))
+            .when(shortcuts, |d| d.capture_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
+                if e.is_held || e.prefer_character_input || e.keystroke.modifiers != gpui::Modifiers::command() { return; }
+                let n = match e.keystroke.key.as_str() {
+                    "1" => 0,
+                    "2" => 1,
+                    "3" => 2,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                if active != n {s.select_page(n,w,cx)}
+            })))
             .child(side.id("sidebar").overflow_y_scroll())
             .child(
                 div()
