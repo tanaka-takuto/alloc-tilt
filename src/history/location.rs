@@ -480,6 +480,70 @@ fn switch_and_reopen() {
 }
 
 #[test]
+fn first_undated_peak_preserves_standalone_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let store = Store::at(Directory::existing(base.clone()).unwrap()).unwrap();
+    let mut input = weighted_sample();
+    let peak = input.data.positions[0]
+        .quote
+        .as_mut()
+        .unwrap()
+        .peak
+        .take()
+        .unwrap();
+    let first = store.save(None, input.clone()).unwrap();
+    let csv = "日付,株\n2000/1/1,10";
+    let token = store.preview_backfill(csv).unwrap().confirmation.unwrap();
+    store.backfill(csv, &token).unwrap();
+    let before = store.records().unwrap();
+    let source = store.path().join("000000000001.json");
+    let bytes = std::fs::read(&source).unwrap();
+    let backups = || {
+        std::fs::read_dir(store.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".before-undated-peak-")
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(backups().is_empty());
+    input.data.positions[0].quote.as_mut().unwrap().peak = Some(Peak {
+        date: String::new(),
+        ..peak
+    });
+    assert!(store.save(None, input.clone()).is_err());
+    assert!(backups().is_empty());
+    let second = store.save(Some(&first), input.clone()).unwrap();
+    store.save(Some(&second), input).unwrap();
+    assert_eq!(backups().len(), 1);
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    let restored = base.join("restored");
+    std::fs::create_dir(&restored).unwrap();
+    std::fs::rename(&backups()[0], restored.join(PORTFOLIO)).unwrap();
+    let copy = Store::at(Directory::existing(restored).unwrap()).unwrap();
+    assert_eq!(copy.records().unwrap(), before);
+    assert_eq!(
+        std::fs::read(copy.path().join("000000000001.json")).unwrap(),
+        bytes
+    );
+    let file = copy
+        .active
+        .names()
+        .unwrap()
+        .into_iter()
+        .find(|n| n.starts_with("values-"))
+        .unwrap();
+    std::fs::remove_file(copy.path().join(file)).unwrap();
+    assert!(copy.records().is_err());
+    assert_eq!(store.load().unwrap().len(), 3);
+}
+
+#[test]
 fn refuse_collisions_links_git_and_corrupt_source() {
     use std::os::unix::fs::symlink;
     let temp = tempfile::tempdir().unwrap();
@@ -561,70 +625,6 @@ fn refresh_never_creates_a_missing_portfolio() {
     assert!(!path.exists());
     std::fs::rename(&backup, &path).unwrap();
     assert_eq!(refresh().unwrap().load().unwrap(), [entry]);
-}
-
-#[test]
-fn first_undated_peak_preserves_standalone_history() {
-    let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
-    let store = Store::at(Directory::existing(base.clone()).unwrap()).unwrap();
-    let mut input = weighted_sample();
-    let peak = input.data.positions[0]
-        .quote
-        .as_mut()
-        .unwrap()
-        .peak
-        .take()
-        .unwrap();
-    let first = store.save(None, input.clone()).unwrap();
-    let csv = "日付,株\n2000/1/1,10";
-    let token = store.preview_backfill(csv).unwrap().confirmation.unwrap();
-    store.backfill(csv, &token).unwrap();
-    let before = store.records().unwrap();
-    let source = store.path().join("000000000001.json");
-    let bytes = std::fs::read(&source).unwrap();
-    let backups = || {
-        std::fs::read_dir(store.path())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| {
-                p.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with(".before-undated-peak-")
-            })
-            .collect::<Vec<_>>()
-    };
-    assert!(backups().is_empty());
-    input.data.positions[0].quote.as_mut().unwrap().peak = Some(Peak {
-        date: String::new(),
-        ..peak
-    });
-    assert!(store.save(None, input.clone()).is_err());
-    assert!(backups().is_empty());
-    let second = store.save(Some(&first), input.clone()).unwrap();
-    store.save(Some(&second), input).unwrap();
-    assert_eq!(backups().len(), 1);
-    assert_eq!(std::fs::read(&source).unwrap(), bytes);
-    let restored = base.join("restored");
-    std::fs::create_dir(&restored).unwrap();
-    std::fs::rename(&backups()[0], restored.join(PORTFOLIO)).unwrap();
-    let copy = Store::at(Directory::existing(restored).unwrap()).unwrap();
-    assert_eq!(copy.records().unwrap(), before);
-    assert_eq!(
-        std::fs::read(copy.path().join("000000000001.json")).unwrap(),
-        bytes
-    );
-    let file = copy
-        .active
-        .names()
-        .unwrap()
-        .into_iter()
-        .find(|n| n.starts_with("values-"))
-        .unwrap();
-    std::fs::remove_file(copy.path().join(file)).unwrap();
-    assert!(copy.records().is_err());
-    assert_eq!(store.load().unwrap().len(), 3);
 }
 
 #[test]
