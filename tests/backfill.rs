@@ -434,6 +434,7 @@ fn totals_match_named_components_on_the_same_day() {
 #[test]
 fn currency_note_does_not_hide_a_subtotal() {
     for csv in [
+        "日付,SPY,SPLG,Total U.S. Stock (SPY / SPLG)\n2021/1/1,100,0,100",
         "日付,SPY,SPLG,JPY,Total U.S. Stock (SPY / SPLG) (JPY)\n2021/1/1,100,200,50,300",
         "日付,SPY,SPLG,JPY,Total U.S. Stock (JPY) (SPY / SPLG)\n2021/1/1,100,200,50,300",
         "日付,資産名,評価額\n2021/1/1,SPY,100\n2021/1/1,SPLG,200\n2021/1/1,Total U.S. Stock (SPY / SPLG) (JPY),300\n2021/1/2,JPY,50",

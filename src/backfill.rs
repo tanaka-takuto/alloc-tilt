@@ -897,9 +897,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                     return false;
                 };
                 let values = members.iter().filter_map(|m| amounts.get(m).copied());
-                value > 0
-                    && values.clone().filter(|n| *n > 0).nth(1).is_some()
-                    && values.sum::<u64>() == value
+                value > 0 && values.clone().nth(1).is_some() && values.sum::<u64>() == value
             }) {
                 result.errors.push(format!(
                     "{}　{asset} は内訳の合計と一致します。合計欄を除いてください",
