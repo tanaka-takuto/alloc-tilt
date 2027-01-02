@@ -288,10 +288,10 @@ fn institution_count(name: &str) -> bool {
     if name
         .trim_end_matches('と')
         .split_once('と')
-        .is_some_and(|(a, b)| {
+        .is_some_and(|_| {
             name.ends_with('の')
                 || !name.chars().all(|c| ('ぁ'..='ゖ').contains(&c))
-                || (a.chars().count() >= 2 && b.chars().count() >= 2)
+                || name.contains("あわせ")
         })
     {
         return true;
@@ -314,7 +314,31 @@ fn named_components(assets: &[String]) -> Vec<(&str, Vec<&str>)> {
         .iter()
         .map(|s| name_key(s).to_ascii_lowercase())
         .collect();
+    if !keys.iter().any(|key| key.contains("total")) {
+        return vec![];
+    }
     let mut groups = vec![];
+    let mut aliases = vec![];
+    for (j, key) in keys.iter().enumerate() {
+        let base = key
+            .split(['(', '[', '【', '「', '《'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let stem = base
+            .trim_end_matches("口座")
+            .trim_end_matches("銀行")
+            .trim_end_matches("証券");
+        for alias in [key.as_str(), base, stem] {
+            if !alias.is_empty() {
+                aliases.push((alias, j));
+            }
+        }
+    }
+    // Consume the longest complete name, preferring a literal over an
+    // abbreviated match. 金ETF must not also match 金 or ETF.
+    aliases.sort_by_key(|&(s, j)| (std::cmp::Reverse(s.len()), s != keys[j]));
+    aliases.dedup_by_key(|&mut (s, _)| s);
     for (i, key) in keys.iter().enumerate() {
         let Some((_, tail)) = key.split_once("total") else {
             continue;
@@ -322,26 +346,72 @@ fn named_components(assets: &[String]) -> Vec<(&str, Vec<&str>)> {
         let Some((_, note)) = tail.split_once(['(', '[', '【', '「', '《']) else {
             continue;
         };
-        let mut members = vec![];
-        for (j, other) in keys.iter().enumerate() {
-            let stem = other
-                .trim_end_matches("口座")
-                .trim_end_matches("銀行")
-                .trim_end_matches("証券");
-            if i == j || stem.is_empty() {
-                continue;
+        // Kana names can contain と. When a generic account heading could
+        // list two institutions, check the day's amounts before rejecting it.
+        if assets.len() >= 3
+            && note.split_once('と').is_some_and(|(a, b)| {
+                a.chars().count() >= 2
+                    && ["証券口座", "銀行口座"].iter().any(|suffix| {
+                        b.split_once(suffix)
+                            .is_some_and(|(name, _)| name.chars().count() >= 2)
+                    })
+            })
+        {
+            groups.push((
+                assets[i].as_str(),
+                assets
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, s)| s.as_str())
+                    .collect::<Vec<_>>(),
+            ));
+        }
+        let mut all = vec![];
+        for part in note.split(['(', '[', '【', '「', '《']) {
+            let mut members = vec![];
+            let mut rest = part;
+            while !rest.is_empty() {
+                if let Some(&(alias, j)) = aliases.iter().find(|&&(s, j)| {
+                    j != i
+                        && rest.strip_prefix(s).is_some_and(|after| {
+                            !after.starts_with(char::is_alphanumeric)
+                                || after.starts_with(['と', 'を', 'や'])
+                                || ["銀行口座", "証券口座", "口座", "銀行", "証券"]
+                                    .iter()
+                                    .any(|suffix| after.starts_with(suffix))
+                        })
+                }) {
+                    let member = assets[j].as_str();
+                    if !members.contains(&member) {
+                        members.push(member);
+                    }
+                    rest = &rest[alias.len()..];
+                }
+                let Some((_, next)) =
+                    rest.split_once(|c: char| !c.is_alphanumeric() || matches!(c, 'と' | 'や'))
+                else {
+                    break;
+                };
+                rest = next;
             }
-            if note.match_indices(stem).any(|(at, _)| {
-                !stem.is_ascii()
-                    || (!note[..at].ends_with(|c: char| c.is_ascii_alphanumeric())
-                        && !note[at + stem.len()..]
-                            .starts_with(|c: char| c.is_ascii_alphanumeric()))
-            }) {
-                members.push(assets[j].as_str());
+            for &member in &members {
+                if !all.contains(&member) {
+                    all.push(member);
+                }
+            }
+            // A trailing currency or account note must not change the
+            // membership of a list in a different set of parentheses.
+            if members.len() >= 2 {
+                groups.push((assets[i].as_str(), members));
             }
         }
-        if members.len() >= 2 {
-            groups.push((assets[i].as_str(), members));
+        if all.len() >= 2
+            && groups
+                .last()
+                .is_none_or(|(asset, m)| *asset != assets[i] || *m != all)
+        {
+            groups.push((assets[i].as_str(), all));
         }
     }
     groups
@@ -826,12 +896,10 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 let Some(&value) = amounts.get(asset) else {
                     return false;
                 };
+                let values = members.iter().filter_map(|m| amounts.get(m).copied());
                 value > 0
-                    && members
-                        .iter()
-                        .map(|m| amounts.get(m).copied())
-                        .sum::<Option<u64>>()
-                        == Some(value)
+                    && values.clone().filter(|n| *n > 0).nth(1).is_some()
+                    && values.sum::<u64>() == value
             }) {
                 result.errors.push(format!(
                     "{}　{asset} は内訳の合計と一致します。合計欄を除いてください",

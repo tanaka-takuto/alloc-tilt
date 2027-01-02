@@ -387,6 +387,9 @@ fn totals_match_named_components_on_the_same_day() {
         ("あおば銀行口座", "みどり銀行口座", "あおばとみどり銀行口座"),
         ("あおば証券口座", "ひかり証券口座", "あおばとひかり証券口座"),
         ("Alpha", "Beta", "Alpha / Beta"),
+        ("SPY（特定口座）", "SPLG（一般口座）", "SPY・SPLG"),
+        ("SPY (NISA)", "SPLG (iDeCo)", "SPY・SPLG"),
+        ("SPY", "SPLG", "SPY / SPLG）（JPY"),
     ] {
         let name = format!("Total U.S. Stock（{note}）");
         for csv in [
@@ -399,13 +402,47 @@ fn totals_match_named_components_on_the_same_day() {
             assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
         }
     }
+    for (first, second, extra) in [
+        ("金ETF", "銀ETF", "金"),
+        ("金鉱株", "石油株", "金"),
+        ("金 ETF", "銀 ETF", "金"),
+        ("金・銀", "石油株", "銀"),
+        ("金ETF", "銀ETF", "ETF"),
+    ] {
+        let name = format!("Total Market（{first}・{second}）");
+        for csv in [
+            format!("日付,{name},{extra},{first},{second}\n2024/1/1,300,50,100,200"),
+            format!(
+                "日付,資産名,評価額\n2024/1/1,{extra},50\n2024/1/1,{first},100\n2024/1/1,{name},300\n2024/1/1,{second},200"
+            ),
+        ] {
+            let p = preview_csv(&csv, &[], &[]).unwrap();
+            assert!(!p.errors.is_empty() && p.days.is_empty(), "{csv}");
+        }
+    }
     for csv in [
+        "日付,円,USD,Total Stock Market ETF（円山銀行口座・USD）\n2024/1/1,100,200,300",
         "日付,現金,株式,Total Return (S&P 500) (SPY)\n2024/1/1,100,200,300",
         "日付,現金,株式,Total Stock Market ETF（ひとみ銀行口座）\n2024/1/1,100,200,300",
     ] {
         let p = preview_csv(csv, &[], &[]).unwrap();
         assert!(p.errors.is_empty(), "{csv}");
         assert_eq!(p.days[0].total(), Some(600));
+    }
+}
+
+#[test]
+fn currency_note_does_not_hide_a_subtotal() {
+    for csv in [
+        "日付,SPY,SPLG,JPY,Total U.S. Stock (SPY / SPLG) (JPY)\n2021/1/1,100,200,50,300",
+        "日付,SPY,SPLG,JPY,Total U.S. Stock (JPY) (SPY / SPLG)\n2021/1/1,100,200,50,300",
+        "日付,資産名,評価額\n2021/1/1,SPY,100\n2021/1/1,SPLG,200\n2021/1/1,Total U.S. Stock (SPY / SPLG) (JPY),300\n2021/1/2,JPY,50",
+    ] {
+        let p = preview_csv(csv, &[], &[]).unwrap();
+        assert!(
+            !p.errors.is_empty() && p.days.iter().all(|d| d.date != "2021-01-01"),
+            "{csv}"
+        );
     }
 }
 
@@ -463,6 +500,7 @@ fn market_cap_weighting_is_not_an_aggregate() {
         "Total Stock Market ETF（特定口座・源泉徴収あり）",
         "Total Stock Market ETF（源泉徴収あり・特定口座）",
         "Total Stock Market ETF（みなと銀行口座）",
+        "Total Stock Market ETF（みなとみらい銀行口座）",
         "Total Stock Market ETF（ひとみ銀行口座）",
         "Total Stock Market ETF（特定口座・USD・円換算）",
         "Total Stock Market ETF（特定口座・S&P 500・円換算）",
