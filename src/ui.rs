@@ -266,7 +266,7 @@ impl Dashboard {
         } else {
             Store::open_existing()?
         };
-        let (history, batches) = store.records()?;
+        let (history, batches) = self.read_records(&store)?;
         self.history = history;
         self.form = Form::new(self.history.last().map(|e| &e.snapshot.input), cx);
         self.state = Session {
@@ -1230,6 +1230,12 @@ impl Dashboard {
     // Refresh the read-only views independently of the revision a draft was based on.
     fn refresh_records(&mut self, cx: &mut App) -> Result<()> {
         let store = Store::open_existing()?;
+        let (history, batches) = self.read_records(&store)?;
+        self.state.batches = batches;
+        self.apply_records(store.path().to_owned(), history, cx);
+        Ok(())
+    }
+    fn read_records(&self, store: &Store) -> Result<(Vec<Entry>, Vec<Batch>)> {
         let (history, batches) = store.records()?;
         if store.path() == self.state.path {
             anyhow::ensure!(
@@ -1237,9 +1243,7 @@ impl Dashboard {
                 "履歴の欠落または差し替えを検出しました。保存先を復元してください"
             );
         }
-        self.state.batches = batches;
-        self.apply_records(store.path().to_owned(), history, cx);
-        Ok(())
+        Ok((history, batches))
     }
     fn apply_records(&mut self, path: std::path::PathBuf, history: Vec<Entry>, cx: &mut App) {
         if self.history != history || self.state.path != path {

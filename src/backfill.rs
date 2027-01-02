@@ -70,6 +70,30 @@ fn date(text: &str) -> Result<String> {
     ensure!(date < today(), "過去の日付を指定してください");
     Ok(date.to_string())
 }
+fn aggregate(asset: &str) -> bool {
+    let normalized = asset
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<String>();
+    let name = ["(円)", "[円]", "(jpy)", "[jpy]", "円"]
+        .iter()
+        .find_map(|suffix| normalized.strip_suffix(suffix))
+        .unwrap_or(&normalized);
+    matches!(
+        name,
+        "合計"
+            | "総合計"
+            | "総額"
+            | "総資産"
+            | "総資産額"
+            | "資産合計"
+            | "評価額合計"
+            | "小計"
+            | "total"
+            | "subtotal"
+            | "grandtotal"
+    )
+}
 fn amount(text: &str) -> Result<Option<u64>> {
     if text.is_empty() {
         return Ok(None);
@@ -198,6 +222,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
     let mut names = HashMap::new();
     let mut assets = vec![];
     let mut size = 0usize;
+    let mut invalid_dates = HashSet::new();
     let mut occupied = HashSet::new();
     for e in history {
         let s = &e.snapshot;
@@ -216,10 +241,12 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         }
         size += if long { 1 } else { header.len() - 1 };
         ensure!(size <= 100_000, "評価額は10万件以内に分けてください");
+        let mut row_date = None;
         let row = (|| -> Result<()> {
             let cells = fields(line)?;
-            ensure!(cells.len() == header.len(), "列数が見出しと一致しません");
             let day = date(&cells[0])?;
+            row_date = Some(day.clone());
+            ensure!(cells.len() == header.len(), "列数が見出しと一致しません");
             if occupied.contains(day.as_str()) {
                 result
                     .errors
@@ -230,13 +257,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                 let asset = if long { &cells[1] } else { &header[j] };
                 label(asset)?;
                 let key = name_key(asset);
-                ensure!(
-                    !matches!(
-                        key.to_ascii_lowercase().as_str(),
-                        "合計" | "総額" | "総資産" | "小計" | "total" | "subtotal" | "grand total"
-                    ),
-                    "合計欄を除いてください（{asset}）"
-                );
+                ensure!(!aggregate(&key), "合計欄を除いてください（{asset}）");
                 ensure!(
                     seen.insert((day.clone(), key.clone())),
                     "{day} の {asset} が重複しています"
@@ -268,6 +289,9 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
             Ok(())
         })();
         if let Err(e) = row {
+            if let Some(d) = row_date {
+                invalid_dates.insert(d);
+            }
             result.errors.push(format!("{}行目　{e:#}", i + 2));
         }
     }
@@ -276,6 +300,9 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         "資産は256件、日数×資産数は10万件以内に分けてください"
     );
     for (date, mut values) in days {
+        if invalid_dates.contains(&date) {
+            continue;
+        }
         if long {
             let present = values
                 .iter()
@@ -298,7 +325,7 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         }
         result.days.push(day);
     }
-    if result.days.is_empty() {
+    if result.days.is_empty() && result.errors.is_empty() {
         result.errors.push("評価額の行がありません".into());
     }
     Ok(result)

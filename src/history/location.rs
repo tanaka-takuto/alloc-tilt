@@ -301,6 +301,10 @@ impl Store {
                 == Some(&batch),
             "追記内容が一致しません。再実行前に履歴を確認してください"
         );
+        // The batch is already durable. A crash before the receipt leaves the
+        // entire batch readable; never retry the append on a receipt failure.
+        self.active.publish(&format!(".confirmed-{name}"),b"confirmed")
+            .context("追加は完了しましたが欠落検知用の確認記録を作れませんでした。再実行せず履歴を確認してください")?;
         Ok(count)
     }
     pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
@@ -538,6 +542,16 @@ fn mixed_history_and_relocation() {
     );
     let e2 = store.save(Some(&e), sample()).unwrap();
     let records = store.records().unwrap();
+    let file = std::fs::read_dir(store.path())
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().starts_with("values-"))
+        .unwrap()
+        .path();
+    let backup = parent.join("temporary");
+    std::fs::rename(&file, &backup).unwrap();
+    assert!(store.records().is_err());
+    std::fs::rename(&backup, &file).unwrap();
     assert_eq!(records.0, [e, e2]);
     drop(store);
     assert!(open().relocate_checked(&parent, &records.0, &[]).is_err());

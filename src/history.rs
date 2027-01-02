@@ -146,15 +146,25 @@ impl Directory {
     }
     fn names(&self) -> Result<Vec<String>> {
         let mut paths = vec![];
+        let mut confirmed = vec![];
         self.check_location()?;
         for item in Dir::read_from(&self.1)? {
             let item = item?;
             let name = item.file_name().to_str()?;
+            if let Some(file) = name.strip_prefix(".confirmed-values-") {
+                confirmed.push(format!("values-{file}"));
+            }
             if !name.starts_with('.') {
                 paths.push(name.to_owned())
             }
         }
         paths.sort();
+        ensure!(
+            confirmed
+                .iter()
+                .all(|name| paths.binary_search(name).is_ok()),
+            "保存済みの過去分が欠落しています。履歴フォルダ全体を復元してください"
+        );
         Ok(paths)
     }
     fn read_history(&self) -> Result<(Vec<Entry>, ReadSet)> {

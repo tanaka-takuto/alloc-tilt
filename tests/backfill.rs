@@ -42,6 +42,18 @@ fn spreadsheet() {
 
 #[test]
 fn invalid_rows_and_reserved_headers() {
+    for name in ["合計（円）", "総資産額", "総合計", "Total (JPY)"] {
+        let csv = format!("日付,株式,現金,{name}\n2024/1/1,100,200,300");
+        let p = preview_csv(&csv, &[], &[]).unwrap();
+        assert!(!p.errors.is_empty() && p.days.is_empty());
+    }
+    let p = preview_csv(
+        "日付,資産名,評価額,商品名\n2002/1/1,株式,100,投信A\n2002/1/1,現金,200",
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert!(!p.errors.is_empty() && p.days.is_empty());
     for name in ["日付", "評価日", "Ｄａｔｅ"] {
         assert!(
             preview_csv(
