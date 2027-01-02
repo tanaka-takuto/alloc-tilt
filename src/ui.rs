@@ -82,6 +82,7 @@ struct Session {
     hover_point: Option<usize>,
     saved_revision: Option<usize>,
     navigation_focus: Option<gpui::FocusHandle>,
+    holdings_focus: Option<gpui::FocusHandle>,
 }
 fn stack() -> Div {
     div().flex().flex_col().gap_3().flex_shrink_0()
@@ -292,7 +293,7 @@ fn button(
                 } else if matches!(this.page, Page::Holdings)
                     && std::mem::take(&mut this.state.refocus)
                 {
-                    if let Some(root) = &this.state.navigation_focus {
+                    if let Some(root) = &this.state.holdings_focus {
                         window.focus(root, cx)
                     }
                 } else if let Some(index) = this.state.focus_amount {
@@ -2032,10 +2033,14 @@ impl Render for Dashboard {
         let scroll_page = matches!(active, 0 | 3);
         let focus_navigation = matches!(self.page, Page::Preview(..))
             || shortcuts && (scroll_page || active == 2 && !self.has_assets(cx));
-        let focus = self
-            .state
-            .navigation_focus
-            .get_or_insert_with(|| cx.focus_handle());
+        // The previous frame may still include the editor's focused input.
+        // Keep it outside the dashboard's focus subtree across page transitions.
+        let focus = if active == 2 {
+            &mut self.state.holdings_focus
+        } else {
+            &mut self.state.navigation_focus
+        }
+        .get_or_insert_with(|| cx.focus_handle());
         if focus_navigation && !focus.contains_focused(window, cx) {
             window.focus(focus, cx);
         }

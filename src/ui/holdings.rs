@@ -105,8 +105,11 @@ fn enter_follows_visible_amounts_and_respects_composition(cx: &mut gpui::TestApp
     });
     cx.simulate_resize(gpui::size(px(640.), px(600.)));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-3");
-    cx.run_until_parked();
+    for key in ["cmd-3", "cmd-1", "cmd-3"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |s, _| assert!(matches!(s.page, Page::Holdings)));
     for _ in 0..4 {
         cx.simulate_keystrokes("tab");
         cx.run_until_parked()
@@ -489,11 +492,19 @@ impl Dashboard {
                             |p| format!("{} {}", money(p.nav), p.date),
                         )
                     };
-                    head = head.child(muted(format!(
-                        "{baseline}の最高値 {} → {}",
-                        label(&prev.peak),
-                        label(&q.peak)
-                    )));
+                    if let (Some(a), Some(b)) = (&prev.peak, &q.peak)
+                        && a.source != b.source
+                    {
+                        head = head
+                            .child(muted(format!("最高値の取得元 {} → {}", a.source, b.source)));
+                    }
+                    let prior_peak = label(&prev.peak);
+                    let new_peak = label(&q.peak);
+                    if prior_peak != new_peak {
+                        head = head.child(muted(format!(
+                            "{baseline}の最高値 {prior_peak} → {new_peak}"
+                        )));
+                    }
                 }
             }
         }
