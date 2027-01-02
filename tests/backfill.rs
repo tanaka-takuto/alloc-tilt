@@ -77,7 +77,8 @@ fn atomic_import() {
     assert!(run(&["backfill"], csv, true)["confirmation"].is_null());
     let rows = run(&["history"], "", true);
     assert_eq!(rows.as_array().unwrap().len(), 2);
-    assert_eq!(rows[0]["total"], 0);
+    assert!(rows[0]["total"].is_null());
+    assert_eq!(rows[0]["values"][0]["yen"], 0);
     assert_eq!(rows[1]["values"][0]["product"], "A,B");
     assert_eq!(rows[1]["total"], 10);
     run(&["show"], "", false);

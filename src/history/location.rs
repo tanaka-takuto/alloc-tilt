@@ -482,3 +482,37 @@ fn refresh_never_creates_a_missing_portfolio() {
     std::fs::rename(&backup, &path).unwrap();
     assert_eq!(refresh().unwrap().load().unwrap(), [entry]);
 }
+
+#[test]
+fn mixed_history_and_relocation() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    let base = parent.join("base");
+    std::fs::create_dir(&base).unwrap();
+    let open = || Store::at(Directory::existing(base.clone()).unwrap()).unwrap();
+    let store = open();
+    let csv = "日付,株\n2000/1/1,10\n2001/1/1,20";
+    let token = || store.preview_backfill(csv).unwrap().confirmation.unwrap();
+    let stale = token();
+    let e = store.save(None, sample()).unwrap();
+    assert!(store.backfill(csv, &stale).is_err());
+    store.backfill(csv, &token()).unwrap();
+    assert_eq!(store.load().unwrap(), std::slice::from_ref(&e));
+    let e2 = store.save(Some(&e), sample()).unwrap();
+    let records = store.records().unwrap();
+    assert_eq!(records.0, [e, e2]);
+    let path = store.relocate(&parent, &records.0).unwrap();
+    assert_eq!(open().records().unwrap(), records);
+    let file = std::fs::read_dir(path)
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().starts_with("values-"))
+        .unwrap();
+    let backup = std::fs::read(file.path()).unwrap();
+    std::fs::write(file.path(), b"{}").unwrap();
+    assert!(open().load().is_err());
+    std::fs::write(file.path(), backup).unwrap();
+    assert_eq!(open().records().unwrap(), records);
+    std::fs::rename(file.path(), parent.join("backup")).unwrap();
+    assert!(open().load().is_err());
+}

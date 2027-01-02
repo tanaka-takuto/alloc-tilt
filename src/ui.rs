@@ -1,3 +1,4 @@
+mod backfill;
 mod crash;
 #[cfg(test)]
 use crate::fixtures::weighted_sample as sample;
@@ -30,6 +31,10 @@ pub struct Dashboard {
 }
 #[derive(Default)]
 struct Session {
+    batches: Vec<Batch>,
+    manual: Option<backfill::Manual>,
+    review: Option<backfill::Review>,
+    history_page: usize,
     path: std::path::PathBuf,
     folder_input: Option<gpui::Entity<crate::field::TextInput>>,
     pending: Option<std::path::PathBuf>,
@@ -256,10 +261,11 @@ impl Dashboard {
     fn reload(&mut self, cx: &mut App) -> Result<()> {
         self.state.read_failed = true;
         let store = Store::open()?;
-        let history = store.load()?;
+        let (history, batches) = store.records()?;
         self.history = history;
         self.form = Form::new(self.history.last().map(|e| &e.snapshot.input), cx);
         self.state = Session {
+            batches,
             path: store.path().to_owned(),
             original: self.form.values(cx),
             ..Default::default()
@@ -1208,7 +1214,8 @@ impl Dashboard {
     // Refresh the read-only views independently of the revision a draft was based on.
     fn refresh_records(&mut self, cx: &mut App) -> Result<()> {
         let store = Store::open_existing()?;
-        let history = store.load()?;
+        let (history, batches) = store.records()?;
+        self.state.batches = batches;
         self.apply_records(store.path().to_owned(), history, cx);
         Ok(())
     }
@@ -1236,6 +1243,7 @@ impl Dashboard {
             self.error = format!("読み込みに失敗しました。{e:#}");
             self.state.read_failed = true;
         }
+        self.state.history_page = 0;
         self.state.folder_input = None;
         self.state.pending = None;
         self.state.notice.clear();
@@ -1336,41 +1344,6 @@ impl Dashboard {
                 .child(self.trend().flex_1().min_w(px(275.))),
         )
     }
-    fn trend(&self) -> Div {
-        let mut trend = card()
-            .child(title("総資産の推移"))
-            .child(muted("直近 6 件まで・新しい順"));
-        let recent = self
-            .history
-            .iter()
-            .rev()
-            .filter(|e| !e.snapshot.input.data.missing())
-            .take(6);
-        let max = recent
-            .clone()
-            .filter_map(|e| e.snapshot.input.total())
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        for e in recent {
-            let snap = &e.snapshot;
-            trend = trend.child(
-                stack()
-                    .gap_1()
-                    .child(
-                        line()
-                            .justify_between()
-                            .child(muted(format!("{}　#{}", snap.as_of, snap.revision)))
-                            .child(money(snap.input.total().unwrap())),
-                    )
-                    .child(bar(
-                        (u128::from(snap.input.total().unwrap()) * 10000 / u128::from(max)) as u64,
-                        0x81989e,
-                    )),
-            );
-        }
-        trend
-    }
     fn settings(&self, cx: &mut Context<Self>) -> Div {
         let mut view = card()
             .child(title(concat!("Alloc Tilt ", env!("CARGO_PKG_VERSION"))))
@@ -1378,7 +1351,7 @@ impl Dashboard {
             .child(title("履歴の保存先"))
             .child(muted("現在のフォルダ"))
             .child(self.state.path.display().to_string())
-            .child(format!("保存済み {} 件", self.history.len()));
+            .child(format!("保存済み {} 件", self.timeline_count()));
         if let Some(path) = &self.state.pending {
             view = view
                 .child(muted("新規作成するフォルダ"))
@@ -1603,9 +1576,12 @@ impl Render for Dashboard {
                     10,
                     stack()
                         .child(allocation_summary(&latest.input))
-                        .when(active == 0 && latest.input.total().is_some(), |d| {
-                            d.child(self.trend())
-                        })
+                        .when(
+                            active == 0
+                                && (latest.input.total().is_some()
+                                    || !self.state.batches.is_empty()),
+                            |d| d.child(self.trend()),
+                        )
                         .child(line().child(button("保有資産へ →", cx, |s, cx| {
                             s.navigate(2, cx);
                             Ok(())
@@ -1640,10 +1616,13 @@ impl Render for Dashboard {
                     .child(line().child(button("再読み込み",cx,|s,cx|s.reload(cx))));
                 (5, panel)
             }
-            Page::Start | Page::Rebalance | Page::History if self.history.is_empty() => {
+            Page::Start | Page::Rebalance if self.history.is_empty() => {
                 let start = card()
                     .p_6()
-                    .child(title("保存済みの記録はありません"))
+                    .child(title("現在の配分は未設定です"))
+                    .when(active == 0 && !self.state.batches.is_empty(), |v| {
+                        v.child(self.trend())
+                    })
                     .child(muted(
                         "まず基本配分だけ保存できます。保有資産は後から登録できます。",
                     ))
@@ -1800,38 +1779,13 @@ impl Render for Dashboard {
                 )
             }
             Page::History => {
-                if !dirty {
-                    nav = nav.child(button("再読み込み", cx, |s, cx| s.reload(cx)));
+                if !dirty && self.state.manual.is_none() && self.state.review.is_none() {
+                    nav = nav.child(button("↻ 再読み込み", cx, |s, cx| {
+                        s.navigate(4, cx);
+                        Ok(())
+                    }));
                 }
-                let mut view = card().child(title("保存した記録"));
-                for (n, e) in self.history.iter().enumerate().rev() {
-                    let snap = &e.snapshot;
-                    let kind = if snap.input.data.missing() {
-                        "配分のみ"
-                    } else if snap.report.is_some() {
-                        "試算済み"
-                    } else {
-                        "評価額のみ"
-                    };
-                    view = view.child(
-                        line()
-                            .border_t_1()
-                            .border_color(rgb(0xdbe5e5))
-                            .pt_2()
-                            .child(button(
-                                format!("{}　#{}", snap.as_of, n + 1),
-                                cx,
-                                move |s, _| {
-                                    s.page = Page::Detail(n);
-                                    Ok(())
-                                },
-                            ))
-                            .child(muted(kind))
-                            .child(div().flex_1())
-                            .when_some(snap.input.total(), |d, v| d.child(money(v))),
-                    );
-                }
-                (4, view)
+                self.history_view(cx)
             }
         };
         let mut side = stack()

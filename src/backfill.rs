@@ -122,6 +122,7 @@ fn fields(mut line: &str) -> Result<Vec<String>> {
             line = tail;
             value.to_owned()
         };
+        ensure!(cells.len() < 257, "資産は1日256件までです");
         cells.push(value.trim().to_owned());
         if line.is_empty() {
             return Ok(cells);
@@ -187,13 +188,12 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
     let mut days: BTreeMap<String, Vec<Valuation>> = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut names = HashMap::new();
+    let mut assets = vec![];
+    let mut size = 0usize;
     let mut occupied = HashSet::new();
     for e in history {
         let s = &e.snapshot;
-        occupied.insert(s.as_of.as_str());
-        if !s.input.data.missing() {
-            occupied.insert(s.input.data.date.as_str());
-        }
+        occupied.insert(evaluation_day(s));
     }
     occupied.extend(
         batches
@@ -204,6 +204,8 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
         if line.trim().is_empty() {
             continue;
         }
+        size += if long { 1 } else { header.len() - 1 };
+        ensure!(size <= 100_000, "評価額は10万件以内に分けてください");
         let row = (|| -> Result<()> {
             let cells = fields(line)?;
             ensure!(cells.len() == header.len(), "列数が見出しと一致しません");
@@ -222,6 +224,9 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
                     seen.insert((day.clone(), key.clone())),
                     "{day} の {asset} が重複しています"
                 );
+                if !names.contains_key(&key) {
+                    assets.push(asset.clone());
+                }
                 ensure!(
                     names.entry(key).or_insert_with(|| asset.clone()) == asset,
                     "同じ資産の表記を統一してください（{asset}）"
@@ -248,7 +253,26 @@ pub fn preview_csv(csv: &str, history: &[Entry], batches: &[Batch]) -> Result<Ba
             result.errors.push(format!("{}行目　{e:#}", i + 2));
         }
     }
-    for (date, values) in days {
+    ensure!(
+        assets.len() <= 256 && assets.len() * days.len() <= 100_000,
+        "資産は256件、日数×資産数は10万件以内に分けてください"
+    );
+    for (date, mut values) in days {
+        if long {
+            let present = values
+                .iter()
+                .map(|v| v.asset.clone())
+                .collect::<HashSet<_>>();
+            for asset in &assets {
+                if !present.contains(asset) {
+                    values.push(Valuation {
+                        asset: asset.clone(),
+                        product: None,
+                        yen: None,
+                    });
+                }
+            }
+        }
         let day = Day { date, values };
         if let Err(e) = day.validate() {
             result.errors.push(format!("{}　{e}", day.date));
