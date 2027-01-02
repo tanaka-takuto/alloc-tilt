@@ -26,10 +26,12 @@ function compare(a, b) {
   return 0;
 }
 
+const latestStable = published => [...published].sort(compare).at(-1);
+
 // history is newest first. Only completed, stable releases consume PRs.
 export function plan({ history, tags, published, pulls, initial }) {
   const [sha] = history;
-  const latest = [...published].sort(compare).at(-1);
+  const latest = latestStable(published);
   if (latest && !tags.has(latest)) throw Error("Published tag missing");
   const end = latest ? history.indexOf(tags.get(latest)) : history.length;
   if (end === 0) return null;
@@ -86,7 +88,8 @@ function current() {
   const pulls = api("pulls?state=closed&base=main&per_page=100");
   const initial = "v" + JSON.parse(run("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))
     .packages.find(p => p.name === "alloc-tilt").version;
-  return plan({ history: history.slice(start), tags, published, pulls, initial });
+  const tag = plan({ history: history.slice(start), tags, published, pulls, initial });
+  return { tag, previous: latestStable(published) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -94,8 +97,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   else if (process.argv[2] === "stamp") {
     for (const file of ["Cargo.toml", "Cargo.lock"]) stamp(file, process.env.TAG);
   } else {
-    const tag = current();
+    const { tag, previous } = current() ?? {};
     console.log(tag ?? "No release for this commit");
-    if (tag && process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, "tag=" + tag + "\n");
+    if (tag && process.env.GITHUB_OUTPUT)
+      appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nprevious=${previous ?? ""}\n`);
   }
 }
