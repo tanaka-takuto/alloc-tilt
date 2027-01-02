@@ -25,6 +25,8 @@ fn named_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 mod bounds;
+mod contribution;
+pub use contribution::{Contribution, ContributionRow};
 pub use tolerance::{Reason, Rebalance, Tolerance};
 mod inverse;
 mod weighted;

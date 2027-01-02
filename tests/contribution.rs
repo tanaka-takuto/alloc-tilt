@@ -1,0 +1,132 @@
+use alloc_tilt::*;
+include!("support/fixtures.rs");
+
+fn flat(cash: u64, stock: u64, bond: u64) -> Input {
+    let mut i = weighted_sample();
+    i.data.cash = cash;
+    for (p, v) in i.data.positions.iter_mut().zip([stock, bond]) {
+        p.value = v;
+        let q = p.quote.as_mut().unwrap();
+        q.peak.as_mut().unwrap().nav = q.nav;
+    }
+    i
+}
+
+#[test]
+fn minimum_then_proportional_deficits_without_selling() {
+    let mut i = flat(40, 30, 10);
+    i.plan.assets[2].minimum_yen = 20;
+    let before = i.clone();
+    let c = i.contribution(today(), 20).unwrap();
+    assert_eq!(i, before);
+    assert_eq!(c.purchases_yen, 20);
+    assert_eq!(
+        c.rows.iter().map(|a| a.added_yen).collect::<Vec<_>>(),
+        [0, 7, 13]
+    );
+    assert_eq!(c.rows[0].gap_yen, -20);
+    assert_eq!(c.rows[1].gap_yen, 13);
+    assert!(
+        i.contribution(today(), 9)
+            .unwrap_err()
+            .to_string()
+            .contains("1円不足")
+    );
+}
+
+#[test]
+fn caps_and_odd_yen() {
+    let mut i = flat(20, 5, 4);
+    i.plan.assets[0].cap_bp = 6500;
+    assert!(
+        i.contribution(today(), 1)
+            .unwrap_err()
+            .to_string()
+            .contains("上限を1円")
+    );
+    for amount in 2..200 {
+        let c = i.contribution(today(), amount).unwrap();
+        assert_eq!(c.purchases_yen + c.retained_yen, amount);
+        assert_eq!(
+            c.rows.iter().map(|r| r.projected_yen).sum::<u64>(),
+            29 + amount
+        );
+        for (r, a) in c.rows.iter().zip(&i.plan.assets) {
+            assert!(r.projected_yen >= r.current_yen);
+            assert!(r.projected_yen * FULL <= a.cap_bp * c.total_yen);
+        }
+    }
+}
+
+#[test]
+fn deposit_is_cash_when_within_inclusive_bands() {
+    let mut i = flat(20, 48, 30);
+    for a in &mut i.plan.assets {
+        a.tolerance_bp = Some(200);
+    }
+    let c = i.contribution(today(), 2).unwrap();
+    assert!(c.within_at_deposit);
+    assert_eq!(c.retained_yen, 2);
+    i.plan.assets[1].tolerance_bp = Some(199);
+    assert_eq!(i.contribution(today(), 2).unwrap().purchases_yen, 2);
+}
+
+#[test]
+fn uses_post_deposit_schedule_and_rejects_invalid_amounts() {
+    let mut i = flat(10, 40, 30);
+    i.plan.schedule = Some(Schedule {
+        first_yen: 80,
+        points: vec![AllocationPoint {
+            total_yen: 100,
+            allocations: i
+                .plan
+                .assets
+                .iter()
+                .zip([1000, 6000, 3000])
+                .map(|(a, base_bp)| Allocation {
+                    asset: a.name.clone(),
+                    base_bp,
+                })
+                .collect(),
+        }],
+    });
+    assert_eq!(i.contribution(today(), 20).unwrap().rows[1].target_yen, 60);
+    for v in [0, MAX, u64::MAX] {
+        assert!(i.contribution(today(), v).is_err());
+    }
+    i.data.positions[0].quote = None;
+    assert!(i.contribution(today(), 20).is_err());
+}
+
+#[test]
+fn stdin_only_does_not_initialize_history() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_alloc-tilt"))
+        .env("HOME", home.path())
+        .args(["contribute", "20"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&flat(10, 40, 30)).unwrap())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["retained_yen"], 10);
+    assert_eq!(value["purchases_yen"], 10);
+    assert!(
+        !home
+            .path()
+            .join("Library/Application Support/Alloc Tilt")
+            .exists()
+    );
+}
