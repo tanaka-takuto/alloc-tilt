@@ -117,6 +117,10 @@ fn enter_follows_visible_amounts_and_respects_composition(cx: &mut gpui::TestApp
     cx.simulate_keystrokes("cmd-v");
     cx.run_until_parked();
     view.read_with(cx, |s, cx| assert_eq!(s.form.account.text(0, cx), "1234"));
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("42".into())));
+    cx.simulate_keystrokes("end shift-left shift-left cmd-v");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| assert_eq!(s.form.account.text(0, cx), "1242"));
     let cash = view.read_with(cx, |s, _| s.form.account.inputs[0].clone());
     cx.update(|w, cx| {
         cash.update(cx, |f, cx| {
@@ -137,6 +141,12 @@ fn enter_follows_visible_amounts_and_respects_composition(cx: &mut gpui::TestApp
         assert_eq!(s.form.account.text(0, cx), "123");
         assert_eq!(s.form.products[0].text(1, cx), "1234");
         assert_eq!(s.form.draft_total(cx), Some(301373));
+    });
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("９".into())));
+    cx.simulate_keystrokes("end shift-left cmd-v");
+    cx.run_until_parked();
+    view.read_with(cx, |s, cx| {
+        assert_eq!(s.form.products[0].text(1, cx), "1239")
     });
     for _ in 0..17 {
         cx.simulate_keystrokes("enter");
@@ -176,6 +186,15 @@ fn price_review_opens_the_changed_field_in_small_windows(cx: &mut gpui::TestAppC
                 input,
             },
         };
+        input.data.positions[0]
+            .quote
+            .as_mut()
+            .unwrap()
+            .peak
+            .as_mut()
+            .unwrap()
+            .date
+            .clear();
         let first = entry(1, input.clone());
         input.data.positions[0].quote.as_mut().unwrap().nav = 11000;
         let form = Form::new(Some(&input), cx);
@@ -198,6 +217,21 @@ fn price_review_opens_the_changed_field_in_small_windows(cx: &mut gpui::TestAppC
         .unwrap();
     cx.simulate_click(b.center(), Default::default());
     cx.run_until_parked();
+    view.update(cx, |s, cx| {
+        s.form.products[0].inputs[5].update(cx, |v, _| {
+            v.content = (today() - time::Duration::days(5)).to_string().into()
+        });
+        cx.notify()
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("変更 基準価額 1・海の株式ファンド")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("編集中 最高値日 1・海の株式ファンド")
+            .is_some()
+    );
     cx.simulate_input("9876");
     cx.run_until_parked();
     view.read_with(cx, |s, cx| {
@@ -357,14 +391,7 @@ impl Dashboard {
                 .iter()
                 .find(|p| p.product == name)
         });
-        let edited =
-            saved.is_some_and(|p| Some(p.value) != value || quote.as_ref().ok() != Some(&p.quote));
-        let old = if edited {
-            saved
-        } else {
-            previous.and_then(|i| i.data.positions.iter().find(|p| p.product == name))
-        };
-        let baseline = if edited { "保存済み" } else { "前回" };
+        let old = previous.and_then(|i| i.data.positions.iter().find(|p| p.product == name));
         let mut head = stack().gap_1().flex_1().min_w(px(166.));
         if f.managing {
             head = head.child(f.render(&self.form.scroll, ["商品名", "", "", "", "", "", ""]));
@@ -379,39 +406,46 @@ impl Dashboard {
                     .tooltip(overview::tip(name.clone())),
             );
         }
-        if let Some(old) = old {
-            if value.is_some_and(|v| v != old.value) {
-                head = head.child(muted(format!("{baseline} {}", money(old.value))))
-            }
-            if quote.as_ref().is_ok_and(|q| q != &old.quote) {
-                head = head.child(muted(
-                    old.quote.as_ref().map_or("価格を追加".into(), |q| {
-                        format!("{baseline}の基準価額 {}", money(q.nav))
-                    }),
-                ));
-            }
-        } else if previous.is_some() {
+        if old.is_none() && previous.is_some() {
             head = head.child(muted("新規"))
         }
-        if let (Some(old), Some(q)) = (old, price)
-            && old.quote.as_ref() != Some(q)
-            && let Some(prev) = &old.quote
-        {
-            if prev.date != q.date {
-                head = head.child(muted(format!("価格日 {} → {}", prev.date, q.date)))
+        for (baseline, prior) in [("前回", old), ("保存済み", saved)] {
+            let Some(prior) = prior else { continue };
+            if value.is_some_and(|v| v != prior.value)
+                && !(baseline == "前回" && saved.is_some_and(|p| p.value == prior.value))
+            {
+                head = head.child(muted(format!("{baseline} {}", money(prior.value))))
             }
-            if prev.peak != q.peak {
-                let label = |p: &Option<Peak>| {
-                    p.as_ref().map_or_else(
-                        || "未登録".to_string(),
-                        |p| format!("{} {}", money(p.nav), p.date),
-                    )
-                };
-                head = head.child(muted(format!(
-                    "最高値 {} → {}",
-                    label(&prev.peak),
-                    label(&q.peak)
-                )));
+            if let (Some(q), Some(prev)) = (price, &prior.quote) {
+                let saved_q = saved.and_then(|p| p.quote.as_ref());
+                if (q.nav != prev.nav || q.date != prev.date || q.source != prev.source)
+                    && !(baseline == "前回"
+                        && saved_q.is_some_and(|p| {
+                            p.nav == prev.nav && p.date == prev.date && p.source == prev.source
+                        }))
+                {
+                    head = head.child(muted(format!(
+                        "{baseline}の基準価額 {}　価格日 {} → {}",
+                        money(prev.nav),
+                        prev.date,
+                        q.date
+                    )));
+                }
+                if q.peak != prev.peak
+                    && !(baseline == "前回" && saved_q.is_some_and(|p| p.peak == prev.peak))
+                {
+                    let label = |p: &Option<Peak>| {
+                        p.as_ref().map_or_else(
+                            || "未登録".to_string(),
+                            |p| format!("{} {}", money(p.nav), p.date),
+                        )
+                    };
+                    head = head.child(muted(format!(
+                        "{baseline}の最高値 {} → {}",
+                        label(&prev.peak),
+                        label(&q.peak)
+                    )));
+                }
             }
         }
         let amount = stack()
@@ -736,18 +770,25 @@ impl Dashboard {
                 if amount_edit || before.is_none_or(|v| Some(v.value) != value) {
                     add(1, "評価額", value.is_none(), amount_edit)
                 }
-                let price_edit = saved.is_some_and(|p| p.quote.as_ref() != q);
-                let prior = if price_edit { saved } else { before }.and_then(|v| v.quote.as_ref());
+                let prior = before.and_then(|v| v.quote.as_ref());
+                let latest_quote = saved.and_then(|v| v.quote.as_ref());
                 let held = value.is_some_and(|v| v > 0);
                 let stale = held
                     && q.is_none_or(|q| q.date < (today() - time::Duration::days(7)).to_string());
                 let missing = held && q.is_some_and(|q| q.peak.is_none());
                 let nav = |q: &Quote| (q.nav, q.date.clone(), q.source.clone());
-                if stale || quote.is_err() || q.map(nav) != prior.map(nav) {
+                let price_edit = saved.is_some() && latest_quote.map(nav) != q.map(nav);
+                if stale || quote.is_err() || price_edit || q.map(nav) != prior.map(nav) {
                     add(2, "基準価額", stale || quote.is_err(), price_edit)
                 }
                 let peak = q.and_then(|q| q.peak.as_ref());
-                let last = prior.and_then(|q| q.peak.as_ref());
+                let latest_peak = latest_quote.and_then(|q| q.peak.as_ref());
+                let peak_edit = saved.is_some() && peak != latest_peak;
+                let last = if peak_edit {
+                    latest_peak
+                } else {
+                    prior.and_then(|q| q.peak.as_ref())
+                };
                 if missing || peak != last {
                     let date_only = peak
                         .zip(last)
@@ -760,7 +801,7 @@ impl Dashboard {
                             "最高値"
                         },
                         missing,
-                        price_edit,
+                        peak_edit,
                     )
                 }
             }

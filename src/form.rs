@@ -415,6 +415,8 @@ fn confirmation_is_for_one_price_day(cx: &mut gpui::TestAppContext) {
         let changed = form.read(cx).unwrap();
         assert_eq!(changed.data.positions[0].quote.as_ref().unwrap().date, old);
         assert!(changed.evaluate(today()).unwrap().is_none());
+        form.account.inputs[0].update(cx, |v, _| v.content = "0200000".into());
+        assert_eq!(form.balance_source(cx), input.data.source);
         form.products[0].inputs[1].update(cx, |v, _| v.content = "123".into());
         assert_eq!(form.read(cx).unwrap().data.source, "手入力");
         form.products[0].inputs[4].update(cx, |v, _| v.content = "".into());
@@ -795,8 +797,13 @@ impl Form {
         })
     }
     fn balances(&self, cx: &App) -> Vec<(String, String)> {
-        std::iter::once((self.account.text(0, cx), self.account.text(1, cx)))
-            .chain(self.products.iter().map(|p| (p.text(0, cx), p.text(1, cx))))
+        let amount = |raw: String| raw.parse::<u64>().map(|v| v.to_string()).unwrap_or(raw);
+        std::iter::once((amount(self.account.text(0, cx)), self.account.text(1, cx)))
+            .chain(
+                self.products
+                    .iter()
+                    .map(|p| (p.text(0, cx), amount(p.text(1, cx)))),
+            )
             .collect()
     }
     pub fn balance_source(&self, cx: &App) -> String {

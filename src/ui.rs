@@ -68,6 +68,7 @@ struct Session {
     displayed_error: String,
     reveal_on_entry: bool,
     was_dirty: bool,
+    last_holdings: Vec<String>,
     mouse_down: bool,
     show_names: bool,
     refocus: bool,
@@ -1580,7 +1581,12 @@ impl Render for Dashboard {
         }
         let compact = window.viewport_size().width < px(900.);
         let narrow = window.viewport_size().width < px(1030.);
-        let dirty = self.state.conflict || self.form.values(cx) != self.state.original;
+        let values = self.form.values(cx);
+        let dirty = self.state.conflict || values != self.state.original;
+        if matches!(self.page, Page::Holdings) && values != self.state.last_holdings {
+            self.state.last_holdings = values;
+            self.state.reveal_on_entry = true;
+        }
         crate::update::protect_draft(
             dirty
                 || self.state.manual.is_some()
