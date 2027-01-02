@@ -42,10 +42,22 @@ fn spreadsheet() {
 
 #[test]
 fn invalid_rows_and_reserved_headers() {
-    for name in ["合計（円）", "総資産額", "総合計", "Total (JPY)"] {
+    for name in [
+        "合計（円）",
+        "総資産額",
+        "総合計",
+        "Total (JPY)",
+        "総資産合計",
+        "資産総額（円）",
+        "合計金額",
+        "Total Assets",
+    ] {
         let csv = format!("日付,株式,現金,{name}\n2024/1/1,100,200,300");
         let p = preview_csv(&csv, &[], &[]).unwrap();
-        assert!(!p.errors.is_empty() && p.days.is_empty());
+        assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
+        let csv = format!("日付,資産名,評価額\n2024/1/1,現金,200\n2024/1/1,{name},200");
+        let p = preview_csv(&csv, &[], &[]).unwrap();
+        assert!(!p.errors.is_empty() && p.days.is_empty(), "{name}");
     }
     let p = preview_csv(
         "日付,資産名,評価額,商品名\n2002/1/1,株式,100,投信A\n2002/1/1,現金,200",

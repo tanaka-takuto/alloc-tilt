@@ -176,17 +176,6 @@ impl Store {
             location,
         };
         store.verify_location()?;
-        if generation > 0 {
-            let receipt = format!("{name}-receipt-{generation:012}");
-            let guard = store
-                .base
-                .read_setting(&receipt)
-                .context("保存先の確認記録がありません。設定を復元してください")?;
-            ensure!(
-                guard == b"committed" || guard == store.active.read_setting(MARKER)?,
-                "保存先の確認記録が一致しません"
-            );
-        }
         Ok(store)
     }
     pub fn folder() -> &'static str {
@@ -204,6 +193,15 @@ impl Store {
         self.active.check_location()?;
         if let Some(loc) = &self.location {
             let bytes = serde_json::to_vec(loc)?;
+            let receipt = format!("{PORTFOLIO}-receipt-{:012}", self.generation);
+            let guard = self
+                .base
+                .read_setting(&receipt)
+                .context("保存先の確認記録がありません。設定を復元してください")?;
+            ensure!(
+                guard == b"committed" || guard == bytes,
+                "保存先の確認記録が一致しません"
+            );
             ensure!(
                 self.base.read_setting(&files[self.generation - 1])? == bytes
                     && self.active.read_setting(MARKER)? == bytes,
@@ -290,9 +288,10 @@ impl Store {
         if self.location.is_some() {
             private_output(&self.active.1)?;
         }
-        self.verify_location()?;
         self.active
-            .append(&read, &name, &serde_json::to_vec_pretty(&batch)?)?;
+            .append(&read, &name, &serde_json::to_vec_pretty(&batch)?, || {
+                self.verify_location()
+            })?;
         ensure!(
             self.records()
                 .context("追記後の確認に失敗しました。再実行前に履歴を確認してください")?
@@ -308,11 +307,12 @@ impl Store {
         Ok(count)
     }
     pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
-        self.load()?;
+        let checked = self.checked_records()?;
         if self.location.is_some() {
             private_output(&self.active.1)?;
         }
-        self.active.save(expected, input)
+        self.active
+            .save_checked(expected, input, checked, || self.verify_location())
     }
     pub fn relocate(self, parent: &Path, expected: &[Entry]) -> Result<PathBuf> {
         self.relocate_checked(parent, expected, &[])
@@ -404,7 +404,11 @@ fn switch_and_reopen() {
     let path = s.relocate(&parent, std::slice::from_ref(&e)).unwrap();
 
     let receipt = base.join("portfolio-receipt-000000000001");
+    let running = open().unwrap();
     std::fs::rename(&receipt, base.join("interrupted")).unwrap();
+    assert!(running.save(Some(&e), sample()).is_err());
+    assert!(!path.join("000000000002.json").exists());
+    drop(running);
     assert!(open().is_err());
     std::fs::rename(base.join("interrupted"), &receipt).unwrap();
     let s = open().unwrap();
@@ -509,6 +513,25 @@ fn refresh_never_creates_a_missing_portfolio() {
     assert!(!path.exists());
     std::fs::rename(&backup, &path).unwrap();
     assert_eq!(refresh().unwrap().load().unwrap(), [entry]);
+}
+
+#[test]
+fn mixed_backups_cannot_duplicate_a_holding_date() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let store = Store::at(Directory::existing(base.clone()).unwrap()).unwrap();
+    let day = (today() - time::Duration::days(1)).to_string();
+    let mut input = weighted_sample();
+    input.data.date = day.clone();
+    store.save(None, input).unwrap();
+    let file = store.path().join("000000000001.json");
+    let backup = base.join("backup");
+    std::fs::rename(&file, &backup).unwrap();
+    let csv = format!("日付,株式\n{day},100");
+    let token = store.preview_backfill(&csv).unwrap().confirmation.unwrap();
+    store.backfill(&csv, &token).unwrap();
+    std::fs::rename(backup, file).unwrap();
+    assert!(store.records().is_err());
 }
 
 #[test]

@@ -203,14 +203,28 @@ impl Directory {
                 s.input.check_history_at(&history, &s.as_of)
                     .with_context(|| format!("履歴 #{revision} は以前の記録と矛盾しています。原本を保管し、保存時の履歴を確認してください"))?;
             }
+            // Numbered snapshots sort before values-*. Multiple revisions of
+            // one holding day are valid, but a backfill must not reuse it.
+            if !s.input.data.missing() {
+                dates.insert(s.input.data.date.clone());
+            }
             read.0.push((p.clone(), meta));
             history.push(entry);
         }
         read.verify(self)?;
         Ok((history, batches, read))
     }
-    pub fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
-        let (history, batches, read) = self.records()?;
+    #[cfg(test)]
+    fn save(&self, expected: Option<&Entry>, input: Input) -> Result<Entry> {
+        self.save_checked(expected, input, self.records()?, || Ok(()))
+    }
+    fn save_checked(
+        &self,
+        expected: Option<&Entry>,
+        input: Input,
+        (history, batches, read): (Vec<Entry>, Vec<Batch>, ReadSet),
+        verify_location: impl FnOnce() -> Result<()>,
+    ) -> Result<Entry> {
         input.check_backfill_date(&batches)?;
         ensure!(
             history.last().map(|e| &e.checksum) == expected.map(|e| &e.checksum),
@@ -238,6 +252,7 @@ impl Directory {
             &read,
             &format!("{:012}.json", entry.snapshot.revision),
             &serde_json::to_vec_pretty(&entry)?,
+            verify_location,
         )?;
         let records = self
             .load()
@@ -248,7 +263,13 @@ impl Directory {
         );
         Ok(entry)
     }
-    fn append(&self, read: &ReadSet, target: &str, bytes: &[u8]) -> Result<()> {
+    fn append(
+        &self,
+        read: &ReadSet,
+        target: &str,
+        bytes: &[u8],
+        verify_location: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         self.check_location()?;
         let name = format!(
             ".tmp-{}-{}",
@@ -269,6 +290,7 @@ impl Directory {
             tmp.sync_all()?;
             read.verify(self)?;
             self.verify_temp(&tmp, &name, bytes)?;
+            verify_location()?;
             renameat_with(
                 &self.1,
                 name.as_str(),
