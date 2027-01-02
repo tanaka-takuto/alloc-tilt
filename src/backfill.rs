@@ -81,6 +81,7 @@ fn aggregate(asset: &str) -> bool {
     // become part of an index name. Check joined terms too (合・計).
     let mut name = String::new();
     let mut ends = Vec::new();
+    let mut parts = Vec::new();
     let mut outside_end = 0;
     let mut depth = 0usize;
     let open = ['(', '[', '【', '「', '《'];
@@ -99,6 +100,7 @@ fn aggregate(asset: &str) -> bool {
                 return true;
             }
             ends.push(name.len());
+            parts.push(part.trim_end_matches(|c| open.contains(&c) || close.contains(&c)));
             if depth == 0 {
                 outside_end = name.len();
             }
@@ -138,7 +140,7 @@ fn aggregate(asset: &str) -> bool {
                 // component of a sum, as in "Stock (JPY) + Bonds".
                 || outside_end > descriptor_end
                 || sum_expression(tail)
-                || lists_components(notes, tail)
+                || lists_components(notes, &parts[ends.partition_point(|&end| end <= descriptor_end)..])
                 || ends.iter().copied().filter(|&end| end > descriptor_end)
                     .scan(descriptor_end, |start, end| {
                         let note = &name[*start..end];
@@ -160,71 +162,121 @@ fn aggregate(asset: &str) -> bool {
         })
 }
 
-// Read counts across brackets before granting any per-note exception.
-// 2口座 counts accounts, while 口座2 is a label.
-fn lists_components(notes: &str, label: &str) -> bool {
-    if ["fund", "口座", "account", "配当", "銘柄"]
+// Match one complete identifier. The same rule applies to Japanese and
+// English accounts. Never concatenate IDs, counts or years across notes.
+fn lists_components(notes: &str, parts: &[&str]) -> bool {
+    if ["fund", "配当"]
         .iter()
         .any(|unit| notes.matches(unit).nth(1).is_some())
     {
         return true;
     }
-    if !["口座", "社", "件", "銘柄", "account"]
-        .iter()
-        .any(|unit| notes.contains(unit))
-    {
-        return false;
+    let units = ["口座", "account", "銘柄"];
+    let count: usize = units.iter().map(|u| notes.matches(u).count()).sum();
+    if count == 0 {
+        return ["社", "件"].iter().any(|u| notes.contains(u))
+            && (notes.contains(|c: char| c.is_ascii_digit())
+                || notes.contains([
+                    '全', '両', '各', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百',
+                    '千',
+                ])
+                || notes.contains("複数"));
     }
-    if [
-        "複数",
-        "全口座",
-        "全銘柄",
-        "全社",
-        "全件",
-        "両",
-        "各",
-        "口座数",
-        "銘柄数",
-        "件数",
-        "社数",
-    ]
-    .iter()
-    .any(|word| notes.contains(word))
-        || notes.contains([
-            '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千',
-        ])
-        || ["口座", "銘柄", "account"].iter().any(|unit| {
-            label.split_once(unit).is_some_and(|(_, tail)| {
-                let mut ids = tail
-                    .split("s&p")
-                    .next()
-                    .unwrap_or_default()
-                    .split(|c: char| !c.is_ascii_alphanumeric())
-                    .filter(|s| !s.is_empty());
-                ids.next().is_some_and(|s| s.len() == 1) && ids.next().is_some_and(|s| s.len() == 1)
-            })
-        })
-    {
+    if count > 1 {
         return true;
     }
-
-    // Retain punctuation and bracket boundaries. Each number must be
-    // explained locally, so 口座1・2 cannot turn into 口座12.
-    let mut rest = label;
-    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
-        let prefix = rest[..start].trim_end();
-        let digits = &rest[start..];
-        rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
-        let year = digits.len() - rest.len() == 4 && rest.starts_with('年');
-        if !year
-            && !["s&p", "口座", "口座番号", "銘柄", "account"]
-                .iter()
-                .any(|word| prefix.ends_with(word))
-        {
+    let mut found = false;
+    for raw in parts {
+        let part = raw.trim();
+        let Some((prefix, id)) = units.iter().find_map(|u| part.split_once(u)) else {
+            if !account_metadata(part) {
+                return true;
+            }
+            continue;
+        };
+        found = true;
+        let owner = prefix
+            .trim()
+            .split_once('・')
+            .filter(|(meta, _)| account_metadata(meta.trim()))
+            .map_or(prefix.trim(), |(_, owner)| owner.trim());
+        let owner_ok = matches!(
+            owner,
+            "" | "証券"
+                | "銀行"
+                | "特定"
+                | "一般"
+                | "nisa"
+                | "新nisa"
+                | "旧nisa"
+                | "保有"
+                | "ideco"
+        ) || (["証券", "銀行"].iter().any(|s| owner.ends_with(s))
+            && !owner.starts_with(['全', '各', '両'])
+            && ![
+                "複数",
+                "つの",
+                "社の",
+                "各社",
+                "すべて",
+                "全て",
+                "社分",
+                "か所",
+            ]
+            .iter()
+            .any(|s| owner.contains(s))
+            && owner.chars().all(char::is_alphabetic)
+            && !owner
+                .trim_end_matches("証券")
+                .trim_end_matches("銀行")
+                .ends_with(['二', '三', '四', '五', '六', '七', '八', '九', '十']));
+        if !owner_ok || !single_identifier(id.trim()) {
             return true;
         }
     }
-    false
+    !found
+}
+
+fn single_identifier(id: &str) -> bool {
+    if id.is_empty() {
+        return true;
+    }
+    let id = id
+        .strip_prefix("番号")
+        .or_else(|| id.strip_prefix("no."))
+        .unwrap_or(id)
+        .trim()
+        .trim_start_matches([':', '#'])
+        .trim();
+    let letters = id.trim_end_matches(|c: char| c.is_ascii_digit());
+    !id.is_empty()
+        && letters.bytes().all(|c| c.is_ascii_alphabetic())
+        && !matches!(letters, "x" | "count" | "total" | "all")
+}
+
+fn account_metadata(note: &str) -> bool {
+    if let Some(year) = note.strip_suffix('年') {
+        return year.len() == 4 && year.bytes().all(|c| c.is_ascii_digit());
+    }
+    matches!(
+        note,
+        "nisa"
+            | "ideco"
+            | "jpy"
+            | "usd"
+            | "円"
+            | "円換算"
+            | "特定"
+            | "一般"
+            | "配当込み"
+            | "配当含む"
+    ) || note.strip_prefix("s&p").is_some_and(|index| {
+        let index = index
+            .trim()
+            .trim_end_matches("連動")
+            .trim_end_matches("指数");
+        !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit())
+    })
 }
 
 // A dividend convention on a return index never exempts another
