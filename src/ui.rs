@@ -118,11 +118,18 @@ fn button(
                 }
                 this.error.clear();
                 this.state.validating = false;
+                // Buttons can leave the name field focused even after closing the quote editor.
+                if matches!(this.page, Page::Holdings) {
+                    for row in &mut this.form.products {
+                        row.track_quote(false, cx);
+                    }
+                }
                 let previous = std::mem::discriminant(&this.page);
                 if let Err(e) = action(this, cx) {
                     this.error = format!("{e:#}")
                 } else if previous != std::mem::discriminant(&this.page)
-                    && matches!(this.page, Page::Edit | Page::Holdings)
+                    && (matches!(this.page, Page::Edit)
+                        || matches!(this.page, Page::Holdings) && this.has_assets(cx))
                 {
                     this.form
                         .focus_first(matches!(this.page, Page::Holdings), window, cx);
@@ -1299,24 +1306,21 @@ impl Render for Dashboard {
             Page::Start | Page::Rebalance => unreachable!(),
             Page::Edit | Page::Holdings => {
                 nav = nav
-                    .when(
-                        matches!(self.page, Page::Edit) || self.has_assets(cx),
-                        |nav| {
-                            nav.child(button("計算して確認", cx, |s, cx| {
-                                s.state.discard = false;
-                                if !s.state.path.as_os_str().is_empty() {
-                                    s.state.read_failed = true;
-                                    s.refresh_records(cx)?;
-                                    s.state.read_failed = false;
-                                }
-                                s.state.validating = true;
-                                let (input, report) = s.draft(cx)?;
-                                s.state.validating = false;
-                                s.page = Page::Preview(Box::new(input), report);
-                                Ok(())
-                            }))
-                        },
-                    )
+                    .when(self.has_assets(cx), |nav| {
+                        nav.child(button("計算して確認", cx, |s, cx| {
+                            s.state.discard = false;
+                            if !s.state.path.as_os_str().is_empty() {
+                                s.state.read_failed = true;
+                                s.refresh_records(cx)?;
+                                s.state.read_failed = false;
+                            }
+                            s.state.validating = true;
+                            let (input, report) = s.draft(cx)?;
+                            s.state.validating = false;
+                            s.page = Page::Preview(Box::new(input), report);
+                            Ok(())
+                        }))
+                    })
                     .when(!self.state.discard, |d| {
                         d.child(button("変更を破棄…", cx, |s, _| {
                             s.state.discard = true;
@@ -1342,10 +1346,7 @@ impl Render for Dashboard {
                                 .is_none_or(|e| e.snapshot.input.data.missing()),
                         |d| {
                             d.child(button("配分だけ保存", cx, |s, cx| {
-                                anyhow::ensure!(
-                                    !s.state.conflict,
-                                    "最新の記録から入力し直してください"
-                                );
+                                anyhow::ensure!(!s.state.conflict, DRAFT_CONFLICT);
                                 let input = s.form.allocation(cx)?;
                                 let result = s
                                     .current_store()
@@ -1523,7 +1524,7 @@ impl Render for Dashboard {
                         }))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.navigate(n, cx);
-                            if matches!(n, 1 | 2) {
+                            if n == 1 || (n == 2 && s.has_assets(cx)) {
                                 s.form.focus_first(n == 2, w, cx)
                             }
                             cx.notify()
@@ -1629,7 +1630,7 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
             .debug_bounds(label)
             .unwrap_or_else(|| panic!("missing {label}"));
         let mut p = b.center();
-        if matches!(label, "現金残高（円）" | "現金の基本配分（%）") {
+        if matches!(label, "現金残高（円）" | "現金の基本配分（%）" | "商品名") {
             p.y = b.bottom() - px(12.);
         }
         cx.simulate_click(p, gpui::Modifiers::default());
@@ -1640,6 +1641,7 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
     click(cx, "リバランス");
     assert!(cx.debug_bounds("アセットアロケーション設定へ").is_some());
     click(cx, "アセットアロケーション設定へ");
+    assert!(cx.debug_bounds("計算して確認").is_none());
     view.update(cx, |s, cx| {
         assert!(matches!(s.page, Page::Edit));
         assert!(s.form.account.text(0, cx).is_empty());
@@ -1751,6 +1753,30 @@ fn operation_flow(cx: &mut gpui::TestAppContext) {
         cx.simulate_keystrokes("tab");
     }
     view.read_with(cx, |s, _| assert!(s.form.scroll.offset().y < px(0.)));
+    cx.simulate_resize(gpui::size(px(1100.), px(800.)));
+    view.update(cx, |s, cx| {
+        s.form = Form::new(Some(&sample()), cx);
+        s.form.products.truncate(1);
+        s.form.products[0].expanded = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "商品名");
+    view.update(cx, |s, _| s.form.products[0].price_owner.clear());
+    cx.simulate_keystrokes("cmd-a");
+    for letter in ["A", "B", "C"] {
+        cx.simulate_input(letter);
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |s, _| {
+        assert!(s.form.products[0].price_owner.is_empty())
+    });
+    click(cx, "▾ 価格を閉じる");
+    view.read_with(cx, |s, _| assert_eq!(s.form.products[0].price_owner, "ABC"));
+    click(cx, "商品名");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("XYZ");
+    view.read_with(cx, |s, cx| assert!(s.form.products[0].renamed_quote(cx)));
 }
 
 #[cfg(test)]
