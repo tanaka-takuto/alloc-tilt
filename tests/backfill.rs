@@ -80,6 +80,12 @@ fn invalid_rows_and_reserved_headers() {
         "合計_全体",
         "資産（Total）",
         "【Total】（USD）",
+        "合計（画面表示用）",
+        "合計 画面表示用",
+        "合計画面表示用",
+        "Total JPY（税引前）",
+        "【Total JPY】税引前",
+        "総評価額（画面表示用）",
     ] {
         let csv = format!("日付,株式,現金,{name}\n2024/1/1,100,200,300");
         let p = preview_csv(&csv, &[], &[]).unwrap();
@@ -137,9 +143,20 @@ fn aggregate_labels_keep_their_meaning_with_qualifiers() {
         "合 計",
         "資産総額",
         "Total Assets",
+        "Total JPY",
+        "合計",
+        "総合計",
+        "資産計",
     ] {
         for separator in [" ", "　", "_", "-", "・", "：", ""] {
-            for note in ["円換算", "税引前", "（円）", ""] {
+            for note in [
+                "円換算",
+                "税引前",
+                "（円）",
+                "（画面表示用）",
+                "画面表示用",
+                "",
+            ] {
                 let name = format!("{label}{separator}{note}");
                 for csv in [
                     format!("日付,株式,現金,{name}\n2024/1/1,100,200,300"),
@@ -163,6 +180,12 @@ fn market_cap_weighting_is_not_an_aggregate() {
         "総合計画ファンド",
         "時価総額 加重インデックス",
         "Total Stock Market",
+        "Total_Stock_Market",
+        "Total-Stock-Market",
+        "時価総額上位銘柄ファンド",
+        "日本株（時価総額上位10社）",
+        "米国株（時価総額下位）",
+        "資産計画ファンド",
     ] {
         for csv in [
             format!("日付,{name},現金\n2024/1/1,100,200"),

@@ -74,15 +74,26 @@ fn aggregate(asset: &str) -> bool {
     // NFKC has already folded full-width text. Keep word boundaries for
     // annotations and also check the joined spelling (合 計, Total Assets).
     let lower = asset.to_ascii_lowercase();
-    let compact: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
-    if aggregate_word(&compact) {
-        return true;
-    }
-    // Delimiters such as brackets can enclose the entire label. Keep
-    // English fund names like "Total Return" together across spaces.
-    let mut words = lower.split(|c: char| !c.is_alphanumeric() && !c.is_whitespace());
-    if words.any(|part| part.trim() == "total") {
-        return true;
+    // Never let an annotation change the meaning of its preceding label.
+    // Spaces, hyphens and underscores can also separate words in fund names.
+    let fragments = lower
+        .split(|c: char| !c.is_alphanumeric() && !c.is_whitespace() && !matches!(c, '_' | '-'));
+    for part in fragments
+        .filter(|s| !s.is_empty() && s.len() != lower.len())
+        .chain(std::iter::once(lower.as_str()))
+    {
+        // Disambiguate 計画 before removing spaces: 資産計 画面表示用
+        // contains a total, whereas 資産計画ファンド is a fund name.
+        let compact: String = part
+            .replace("計画面", "計 画面")
+            .replace("総合計画", " ")
+            .replace("資産計画", "資産")
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        if aggregate_word(&compact) {
+            return true;
+        }
     }
     lower
         .split(|c: char| !c.is_alphanumeric())
@@ -92,12 +103,29 @@ fn aggregate(asset: &str) -> bool {
 fn aggregate_word(name: &str) -> bool {
     // Keep 計画 and market-cap weighting intact when scanning a compound
     // heading. Qualifiers may occur on either side of an accounting term.
-    let name = name.replace("計画", " ").replace("時価総額加重", " ");
+    if name.match_indices("総額").any(|(i, term)| {
+        let after = &name[i + term.len()..];
+        !name[..i].ends_with("時価")
+            || ![
+                "加重",
+                "上位",
+                "下位",
+                "別",
+                "順",
+                "比率",
+                "連動",
+                "ウェイト",
+                "ランキング",
+            ]
+            .iter()
+            .any(|s| after.starts_with(s))
+    }) {
+        return true;
+    }
     if [
         "合計",
         "総計",
         "小計",
-        "総額",
         "総資産",
         "総評価額",
         "総時価",
@@ -118,6 +146,9 @@ fn aggregate_word(name: &str) -> bool {
         "totalportfolio",
         "totalvalue",
         "totalamount",
+        "totaljpy",
+        "totalyen",
+        "totalusd",
         "portfoliovalue",
     ]
     .iter()
@@ -127,12 +158,10 @@ fn aggregate_word(name: &str) -> bool {
     }
     // A standalone Total is reserved. Total Return and Total Stock Market
     // are valid names; a following word alone does not make them aggregates.
-    matches!(
-        name.as_str(),
-        "計" | "total" | "totaljpy" | "totalyen" | "total円"
-    ) || name
-        .strip_prefix("total")
-        .is_some_and(|rest| rest.starts_with(|c: char| !c.is_ascii()))
+    matches!(name, "計" | "total")
+        || name
+            .strip_prefix("total")
+            .is_some_and(|rest| rest.starts_with(|c: char| !c.is_ascii()))
 }
 fn amount(text: &str) -> Result<Option<u64>> {
     if text.is_empty() {
